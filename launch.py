@@ -31,7 +31,9 @@ def main():
     parser.add_argument("--input", nargs="+", type=str, help="처리할 로컬 사진")
     parser.add_argument("--output", help="새 사본을 저장할 로컬 폴더")
     parser.add_argument(
-        "--mode", choices=("story", "focus", "soft", "silver"), default="story"
+        "--mode", choices=("story", "focus", "soft", "silver", "classic", "original"),
+        default="story",
+        help="story 추천, classic 2.0 보정, original 보정 없이 사본 저장",
     )
     parser.add_argument("--format", choices=("png16", "png", "jpg"), default="png16")
     parser.add_argument(
@@ -49,6 +51,8 @@ def main():
     )
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
+    if args.mode == "original" and (args.angle or args.radial or any(args.perspective)):
+        parser.error("original")
     if args.self_test:
         import numpy as np
 

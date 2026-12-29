@@ -1,6 +1,7 @@
 """Desktop front end for launch.py."""
 
 import os
+import secrets
 import sys
 import tkinter as tk
 from concurrent.futures import ThreadPoolExecutor
@@ -30,7 +31,7 @@ CONTROLS = [
 class Studio:
     def __init__(self, root):
         self.r = root
-        root.title("Photo Gosu   /   Framecraft Local 2.1   /   오프라인 사진 작업실")
+        root.title("Photo Gosu   /   Framecraft Local 2.1.1   /   오프라인 사진 작업실")
         root.geometry(
             f"{min(1240, root.winfo_screenwidth() - 60)}x{min(840, root.winfo_screenheight() - 90)}"
         )
@@ -421,12 +422,12 @@ class Studio:
         self.look.current(index)
         self.schedule()
 
-    def artwork(self):
+    def artwork(self, blind=False):
         """Choose and save an independent interpretation without disturbing manual edits."""
         if self.thumb is None or self.pending:
             return
         dlg = tk.Toplevel(self.r)
-        dlg.title("Framecraft   /   작품 완성")
+        dlg.title("Framecraft   /   블라인드 비교" if blind else "Framecraft   /   작품 완성")
         dlg.configure(bg=BG)
         dlg.transient(self.r)
         dlg.grab_set()
@@ -441,7 +442,8 @@ class Studio:
         title.grid(row=0, column=0, columnspan=3, pady=(20, 8))
         thumb = self.thumb
         targets = tuple(self.targets)
-        width = max(160, min(346, (dlg.winfo_screenwidth() - 105) // 4))
+        columns = 3 if blind else 4
+        width = max(160, min(460 if blind else 346, (dlg.winfo_screenwidth() - 105) // columns))
         height = max(190, min(420, dlg.winfo_screenheight() - 345))
 
         def proposals():
@@ -450,23 +452,26 @@ class Studio:
             shots = []
             story = plan_for(thumb, "story", info)
             modes = ("guided", "story") if targets else ("story", "focus")
-            for mode in (*modes, "soft", "silver"):
+            choices = ("original", "classic", "story") if blind else (*modes, "soft", "silver")
+            for mode in choices:
                 if mode == "guided":
                     opts = guide(thumb, story, targets)
                 elif mode == "story":
                     opts = story
                 else:
                     opts = plan_for(thumb, mode, info)
-                if any(opts == shown for shown, _, _ in shots):
+                if not blind and any(opts == shown for shown, _, _ in shots):
                     continue
                 caption = {
                     "guided": "지정한 주제",
-                    "story": "추천",
+                    "story": "추천 2.1" if blind else "추천",
+                    "original": "무보정 사본",
+                    "classic": "이전 보정 2.0",
                     "focus": "가까이",
                     "soft": "절제",
                     "silver": "흑백",
                 }[mode]
-                preview = fc.develop(fc.small(thumb, 760), opts, info)
+                preview = fc.develop(thumb if blind else fc.small(thumb, 760), opts, info)
                 preview = fc.finish.level(preview, opts.angle)
                 pic = Image.fromarray(fc.u8(preview))
                 w, h = pic.size
@@ -476,17 +481,35 @@ class Studio:
                     )
                 pic.thumbnail((width, height), Image.Resampling.LANCZOS)
                 shots.append((opts, pic, caption))
+            if blind:
+                secrets.SystemRandom().shuffle(shots)
             return shots
 
         def done(shots):
             if not dlg.winfo_exists():
                 return
-            title.config(text="로컬 분석   ·   저장할 사진을 선택하세요")
+            title.config(text="마음에 드는 사진을 고르면 버전을 보여 드립니다." if blind
+                         else "로컬 분석   ·   저장할 사진을 선택하세요")
             title.grid_configure(columnspan=len(shots))
+            cards = []
+            labels = []
+            revealed = False
+            def reveal():
+                nonlocal revealed
+                revealed = True
+                for button, label in zip(cards, labels):
+                    button.config(text=label)
+                title.config(text="저장할 사진을 선택하세요. 원본 파일은 그대로 남습니다.")
+                switch.config(state="disabled", text="버전 공개 완료")
+
             for i, (opts, pic, caption) in enumerate(shots):
                 photo = ImageTk.PhotoImage(pic)
 
-                def choose(option=opts):
+                def choose(option=opts, index=i):
+                    if blind and not revealed:
+                        reveal()
+                        cards[index].config(bg="#544128")
+                        return
                     dlg.destroy()
                     self.save(plan=option)
 
@@ -496,10 +519,14 @@ class Studio:
                 if opts.frame:
                     x, y, u, v = opts.frame
                     amount = f"면적 {(u - x) * (v - y):.0%} 유지"
+                label = f"{caption}   ·   {amount}\n16비트 PNG 저장" if blind else (
+                    f"{caption}   ·   {amount}\n{fc.LABELS[opts.style]}   저장"
+                )
+                labels.append(label)
                 card = tk.Button(
                     dlg,
                     image=photo,
-                    text=f"{caption}   ·   {amount}\n{fc.LABELS[opts.style]}   저장",
+                    text="ABC"[i] if blind else label,
                     compound="top",
                     fg=TEXT,
                     bg=PANEL,
@@ -513,14 +540,30 @@ class Studio:
                     relief="flat",
                 )
                 card.photo = photo
+                cards.append(card)
                 card.grid(row=1, column=i, padx=6, pady=8)
+
+            def compare_versions():
+                dlg.destroy()
+                self.artwork(blind=True)
+
+            switch = tk.Button(
+                dlg, text="버전 먼저 보기" if blind else "원본 · 2.0 · 2.1 블라인드 비교",
+                command=reveal if blind else compare_versions, bg=PANEL, fg=ACCENT,
+                font=(self.font, 10, "bold"), relief="flat", padx=16, pady=6,
+            )
+            switch.grid(row=2, column=0, columnspan=len(shots), pady=4)
             tk.Label(
                 dlg,
-                text="원본에서 새로 보정합니다. 잘리는 손과 글자를 확인하세요.\n선택하면 별도 PNG를 저장하고 기존 조정은 유지합니다.",
+                text=("첫 선택은 저장되지 않습니다. 공개 후 한 번 더 누르면 사본을 저장합니다.\n"
+                      "주제 지정과 수동 조정은 제외합니다. 결과가 같은 사진도 있습니다."
+                      if blind else
+                      "원본에서 새로 보정합니다. 잘리는 손과 글자를 확인하세요.\n"
+                      "선택하면 별도 PNG를 저장하고 기존 조정은 유지합니다."),
                 font=(self.font, 10),
                 bg=BG,
                 fg=SOFT,
-            ).grid(row=2, column=0, columnspan=len(shots), pady=(8, 16))
+            ).grid(row=3, column=0, columnspan=len(shots), pady=(8, 16))
 
         self.job(proposals, done)
 

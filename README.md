@@ -1,8 +1,14 @@
 # photo-gosu
 
-**Framecraft Local 2.1** · 오프라인 사진 작업실
+**Framecraft Local 2.1.1** · 오프라인 사진 작업실
 
 오프라인 데스크톱 사진 편집기입니다. 한 장씩 열어 비교하거나 명령행으로 여러 장을 처리할 수 있습니다. CPU에서 동작하며 계정, AI 모델, 네트워크 연결이 필요하지 않습니다. 원본 파일은 변경하지 않습니다.
+
+## 내 사진으로 블라인드 비교하기
+
+**작품 완성 → 원본 · 2.0 · 2.1 블라인드 비교**에서 무보정, 이전 보정, 추천 보정을 무작위로 배열합니다. 첫 선택은 버전만 공개합니다. 선택한 사진이 표시되면 원하는 결과를 다시 눌러 16비트 PNG로 저장합니다. Esc로 닫을 수 있습니다. 선택 기록은 파일에 쓰지 않으며, 세 후보에는 주제 지정과 수동 조정이 적용되지 않습니다. 차이가 작거나 결과가 같을 수 있습니다.
+
+무보정 사본은 앱이 읽어들인 방향과 sRGB 색상으로 다시 저장합니다. 원본의 파일 형식과 촬영 메타데이터는 이어받지 않습니다. RAW 현상과 색상 관리 결과는 반영됩니다. 얼굴, 간판, 번호판과 같은 보이는 정보는 직접 확인하세요.
 
 ## 2.1에서 달라진 점
 
@@ -36,9 +42,10 @@ RAW와 HEIC가 필요하면 requirements-optional.txt를 대신 사용하세요.
 .\.venv\Scripts\python.exe -I -B launch.py --input a.jpg b.png --mode story --format png16 --output .\prints
 .\.venv\Scripts\python.exe -I -B launch.py --input c.jpg --mode soft --angle -1.3
 .\.venv\Scripts\python.exe -I -B launch.py --input d.jpg --radial -0.02 --perspective 0 0.03
+.\.venv\Scripts\python.exe -I -B launch.py --input e.jpg --mode original --format png16
 ```
 
-story는 추천, focus는 안전한 후보가 있을 때만 더 가까이 재단, soft는 절제, silver는 흑백입니다. 출력은 png16, png, jpg를 지원합니다. 수동 수평은 ±5도, 렌즈 계수 ±0.10, 가로와 세로 원근 계수는 각각 ±0.09입니다. 수동 기하 옵션은 추천 크롭을 해제합니다. 수평과 원근·렌즈 보정은 별개로 사용하세요. 실패한 입력이 있으면 종료 코드는 1이며 다른 입력은 계속 처리합니다. 명령행 기록에 사진 경로를 남기고 싶지 않다면 내장 선택창을 쓰세요.
+story는 2.1 추천, classic은 2.0 추천, original은 무보정, focus는 안전한 후보가 있을 때만 더 가까이 재단, soft는 절제, silver는 흑백입니다. 출력은 png16, png, jpg를 지원합니다. 수동 수평은 ±5도, 렌즈 계수 ±0.10, 가로와 세로 원근 계수는 각각 ±0.09입니다. 수동 기하 옵션은 추천 크롭을 해제하며 original과 함께 사용할 수 없습니다. 수평과 원근·렌즈 보정은 별개로 사용하세요. 실패한 입력이 있으면 종료 코드는 1이며 다른 입력은 계속 처리합니다. 명령행 기록에 사진 경로를 남기고 싶지 않다면 내장 선택창을 쓰세요.
 
 ## 설계와 한계
 

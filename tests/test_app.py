@@ -188,10 +188,26 @@ class LocalTests(unittest.TestCase):
         self.assertEqual(choose(np.full_like(self.x, 0.4), "silver").style, "silver")
 
     def test_modes(self):
-        for m in ("story", "soft", "silver"):
+        for m in ("story", "soft", "silver", "classic", "original"):
             y = f.develop(self.x, choose(self.x, m))
             self.assertTrue(np.isfinite(y).all() and y.min() >= 0 and y.max() <= 1)
             np.testing.assert_array_equal(y, f.develop(self.x, choose(self.x, m)))
+
+    def test_unedited_copy(self):
+        image, notes = f.read(self.photo)
+        plan = choose(image, "original")
+        np.testing.assert_array_equal(f.develop(image, plan), image)
+        out, _, _ = f.export(self.photo, self.root, image, plan, "png16", None, notes)
+        np.testing.assert_allclose(f.read(out)[0], image, atol=1 / 65535)
+        with Image.open(out) as im:
+            self.assertFalse(im.getexif())
+        self.assertNotIn(b"PrivateArtist", out.read_bytes())
+
+    def test_classic_versus_story(self):
+        self.assertFalse(choose(self.x, "classic").spatial)
+        self.assertTrue(choose(self.x, "story").spatial)
+        self.assertTrue(choose(self.x, "focus").spatial)
+        self.assertFalse(choose(self.x, "soft").spatial)
 
     def test_partial_cleanup(self):
         def fail(_):

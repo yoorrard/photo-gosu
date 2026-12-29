@@ -19,7 +19,7 @@ import optics
 from PIL import Image, ImageCms, ImageOps
 from privacy import local_path
 
-VERSION = "2.1.0"
+VERSION = "2.1.1"
 RAW = set(
     [
         ".arw",

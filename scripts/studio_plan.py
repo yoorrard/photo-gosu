@@ -42,6 +42,11 @@ def guide(image, plan, points):
 
 
 def choose(x, mode="story", info=None):
+    if mode == "original":
+        return f.Settings(style="clean", strength=0)
+    modern = mode == "story"
+    if mode == "classic":
+        mode = "story"
     if mode == "focus":
         import composition
 
@@ -215,14 +220,14 @@ def choose(x, mode="story", info=None):
     s = f.Settings(
         style=style,
         adaptive=True,
-        spatial=mode == "story",
+        spatial=modern,
         strength=0.94 if mode == "story" else 0.43,
         detail=0.93 - 0.49 * texture,
         contrast=co,
         ev=ev,
         clarity=0.14 - 0.18 * texture,
         glare=0.32,
-        saturation=max(1.0, sat) if mode == "story" else sat,
+        saturation=max(1.0, sat) if modern else sat,
         bands=tuple(bands),
         spots=tuple(spots),
         gradients=tuple(grads),
@@ -230,7 +235,7 @@ def choose(x, mode="story", info=None):
         rolloff=True,
         angle=angle,
         anchor=(cx, cy),
-        vignette=falloff * (0.78 if mode == "story" else 1),
+        vignette=falloff * (0.78 if modern else 1),
     )
     s = f.replace(
         s,
