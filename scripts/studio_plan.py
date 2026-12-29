@@ -215,13 +215,14 @@ def choose(x, mode="story", info=None):
     s = f.Settings(
         style=style,
         adaptive=True,
+        spatial=mode == "story",
         strength=0.94 if mode == "story" else 0.43,
         detail=0.93 - 0.49 * texture,
         contrast=co,
         ev=ev,
         clarity=0.14 - 0.18 * texture,
         glare=0.32,
-        saturation=sat,
+        saturation=max(1.0, sat) if mode == "story" else sat,
         bands=tuple(bands),
         spots=tuple(spots),
         gradients=tuple(grads),
@@ -229,7 +230,7 @@ def choose(x, mode="story", info=None):
         rolloff=True,
         angle=angle,
         anchor=(cx, cy),
-        vignette=falloff,
+        vignette=falloff * (0.78 if mode == "story" else 1),
     )
     s = f.replace(
         s,

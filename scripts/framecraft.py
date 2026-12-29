@@ -1,6 +1,8 @@
 """Framecraft • local, non-generative photographic finishing in display-referred sRGB."""
 
 import io
+import hashlib
+import stat
 import tempfile
 import os
 import secrets
@@ -17,7 +19,7 @@ import optics
 from PIL import Image, ImageCms, ImageOps
 from privacy import local_path
 
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 RAW = set(
     [
         ".arw",
@@ -142,6 +144,7 @@ class Settings:
     perspective: tuple = (0.0, 0.0)
     rolloff: bool = False
     shadow_guard: float = 0
+    spatial: bool = False
 
     def validate(self):
         if not 0 <= self.shadow_guard <= 1:
@@ -242,15 +245,41 @@ def small(x, edge=900):
 
 
 def read(path):
+    image, notes, _ = read_verified(path)
+    return image, notes
+
+
+def read_verified(path, expected=None):
+    """Use the same bounded bytes for validation, preview and both decoders."""
     path = local_path(path)
     ext = path.suffix.lower()
-    if ext not in TYPES or not path.is_file() or path.stat().st_size > 400_000_000:
+    if ext not in TYPES:
+        raise ValueError("지원하지 않는 형식입니다.")
+    initial = path.stat()
+    limit = 400_000_000
+    if not stat.S_ISREG(initial.st_mode) or not 0 < initial.st_size <= limit:
         raise ValueError("지원하지 않는 형식 또는 400MB 초과 파일입니다.")
+    with path.open("rb") as stream:
+        current = os.fstat(stream.fileno())
+        if not os.path.samestat(initial, current) or current.st_size != initial.st_size:
+            raise ValueError("입력 파일이 변경되었습니다.")
+        payload = stream.read(initial.st_size + 1)
+        end = os.fstat(stream.fileno())
+    if len(payload) != initial.st_size or end.st_mtime_ns != initial.st_mtime_ns:
+        raise ValueError("읽는 동안 입력 파일이 변경되었습니다.")
+    signature = hashlib.sha256(payload).digest()
+    if expected is not None and signature != expected:
+        raise ValueError("원본 파일이 변경되었습니다. 다시 열어 확인하세요.")
+    image, notes = _decode(payload, ext)
+    return image, notes, signature
+
+
+def _decode(payload, ext):
     notes = []
     if ext in RAW:
         import rawpy
 
-        with path.open("rb") as fh, rawpy.imread(fh) as raw:
+        with io.BytesIO(payload) as fh, rawpy.imread(fh) as raw:
             if (
                 raw.sizes.width * raw.sizes.height > 64_000_000
                 or max(raw.sizes.width, raw.sizes.height) > 32000
@@ -282,7 +311,7 @@ def read(path):
     formats = ["JPEG", "PNG", "TIFF", "BMP", "WEBP", "AVIF"]
     if ext in {".heif", ".heic"}:
         formats.append("HEIF")
-    with Image.open(path, formats=formats) as src:
+    with Image.open(io.BytesIO(payload), formats=formats) as src:
         if src.width * src.height > 64_000_000 or max(src.size) > 32000:
             raise ValueError("64MP 또는 한 변 32000픽셀 초과")
         if getattr(src, "n_frames", 1) > 1:
@@ -304,7 +333,7 @@ def read(path):
             == ref[:24] + ref[36:84] + ref[100:]
         )
         if src.format in {"TIFF", "PNG"}:
-            a = cv.imdecode(np.fromfile(path, dtype=np.uint8), cv.IMREAD_UNCHANGED)
+            a = cv.imdecode(np.frombuffer(payload, dtype=np.uint8), cv.IMREAD_UNCHANGED)
             if a is not None and a.dtype == np.uint16:
                 if a.ndim == 3 and a.shape[2] == 4 and np.any(a[..., 3] != 65535):
                     raise ValueError("반투명 16비트 입력은 지원하지 않습니다.")
@@ -675,7 +704,22 @@ def guided(L, r):
     return box(k) * L + box(mean * (1 - k))
 
 
-def grade_tile(image, origin, shape, settings, info, ref, n, r):
+def light_map(image):
+    """Estimate broad form contrast once, independently of export tile size."""
+    L = lab(small(image, 384))[:, :, 0]
+    size = min(L.shape)
+    base = cv.GaussianBlur(L, (0, 0), max(1.2, size * 0.009))
+    surround = cv.GaussianBlur(base, (0, 0), max(3.0, size * 0.073))
+    # Low-frequency relief only. Attenuate abrupt silhouettes and fine grids.
+    detail = cv.GaussianBlur(abs(L - base), (0, 0), 2.2)
+    diff = base - surround
+    relief = 0.032 * np.tanh(10 * diff) * (1 - gate(abs(diff), 0.14, 0.34))
+    # Open a dark plane under strong light without raising empty blacks.
+    fill = 0.042 * gate(surround - base, 0.08, 0.34) * gate(detail, 0.003, 0.025)
+    return (relief + fill) * (1 - 0.82 * gate(detail, 0.035, 0.105))
+
+
+def grade_tile(image, origin, shape, settings, info, ref, n, r, light_field=None):
     s = settings
     H, W = shape
     h, w = image.shape[:2]
@@ -750,6 +794,8 @@ def grade_tile(image, origin, shape, settings, info, ref, n, r):
         sharpen *= 1 - 0.55 * gate(n, 0.006, 0.017)
         if name == "portrait":
             amount *= 0.22 + 0.78 * subject
+    if light_field is not None:
+        amount *= 1 - 0.87 * gate(cv.blur(abs(fine), (7, 7)), 0.013, 0.052)
     detail = (mid * clarity + fine * fine_limit * sharpen) * s.detail * amount
     if name in ART:
         detail *= 0.24
@@ -1103,6 +1149,22 @@ def grade_tile(image, origin, shape, settings, info, ref, n, r):
         b *= s.saturation
         if s.bands:
             tone, a, b = finish.separate(tone, a, b, L, C, hue, face, s.bands, gate)
+    if light_field is not None:
+        mx, my = np.broadcast_arrays(
+            x * light_field.shape[1] - 0.5, y * light_field.shape[0] - 0.5
+        )
+        lift_map = cv.remap(
+            light_field, mx, my, cv.INTER_LINEAR, borderMode=cv.BORDER_REPLICATE
+        )
+        window = gate(L, 0.075, 0.32) * (1 - gate(L, 0.66, 0.96))
+        tone += window * (lift_map + 0.056 * (L - 0.43)) * (1 - 0.62 * skin)
+        if not (bw_look or info["mono"]):
+            # Keep saturated areas on their original hue trajectory. Give
+            # moderately coloured midtones room before soft gamut mapping.
+            boost = 0.12 * gate(C, 0.022, 0.078) * (1 - gate(C, 0.11, 0.19))
+            gain = 1 + boost * window * (1 - 0.86 * skin)
+            a *= gain
+            b *= gain
     # A continuous knee bounds positive exposure corrections without reversing highlights.
     tone = np.maximum(tone, 0)
     if s.shadow_guard:
@@ -1121,6 +1183,8 @@ def grade_tile(image, origin, shape, settings, info, ref, n, r):
         # Smoothly preserve the original channel differences and surface detail.
         w = np.maximum(gate(L, 0.71, 0.96), 0.75 * gate(image.max(2), 0.85, 0.995))
         w = np.maximum(w, 0.7 * (1 - gate(L, 0.03, 0.17)))
+        if light_field is not None:
+            w = np.maximum(w, 0.88 * gate(C, 0.105, 0.202))
         v += (0.94 * w[..., None]) * (image - v)
     if s.strength < 1:
         source = L[..., None] if bw_look else image
@@ -1167,12 +1231,13 @@ def develop(image, settings, info=None, ref=None, tile=768):
     H, W = image.shape[:2]
     r = int(np.clip(round(min(H, W) * 0.009), 4, 48))
     border = max(12, r * 2 + 4)
+    field = light_map(image) if settings.spatial else None
     dst = np.empty_like(image)
     for y in range(0, H, tile):
         for x in range(0, W, tile):
             i, j = max(0, y - border), max(0, x - border)
             t = image[i : y + tile + border, j : x + tile + border]
-            out = grade_tile(t, (i, j), (H, W), settings, info, ref, n, r)
+            out = grade_tile(t, (i, j), (H, W), settings, info, ref, n, r, field)
             dst[y : y + tile, x : x + tile] = out[
                 y - i : y - i + tile, x - j : x - j + tile
             ]

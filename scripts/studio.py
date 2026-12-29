@@ -30,7 +30,7 @@ CONTROLS = [
 class Studio:
     def __init__(self, root):
         self.r = root
-        root.title("Photo Gosu   /   Framecraft Local 2.0   /   오프라인 사진 작업실")
+        root.title("Photo Gosu   /   Framecraft Local 2.1   /   오프라인 사진 작업실")
         root.geometry(
             f"{min(1240, root.winfo_screenwidth() - 60)}x{min(840, root.winfo_screenheight() - 90)}"
         )
@@ -659,9 +659,7 @@ class Studio:
         self.status.config(text="원본을 읽고 있습니다…")
 
         def load_preview():
-            local_path(p)
-            stat = p.stat()
-            im, _ = fc.read(p)
+            im, _, signature = fc.read_verified(p)
             info = fc.profile(im, True)
             boxes = {}
             for enabled in (True, False):
@@ -680,7 +678,7 @@ class Studio:
                 info,
                 im.shape[:2],
                 boxes,
-                (stat.st_size, stat.st_mtime_ns),
+                signature,
             )
 
         def done(res):
@@ -1043,13 +1041,7 @@ class Studio:
             s = fc.replace(s, crop="auto")
 
         def run():
-            local_path(path)
-            stat = path.stat()
-            if (stat.st_size, stat.st_mtime_ns) != self.signature:
-                raise ValueError(
-                    "원본 파일이 변경되었습니다. 사진을 다시 열어 확인하세요."
-                )
-            image, notes = fc.read(path)
+            image, notes, _ = fc.read_verified(path, self.signature)
             res = fc.export(path, folder, image, s, fmt, ref, notes)
             return res, res[1]
 

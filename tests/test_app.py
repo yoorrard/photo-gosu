@@ -117,6 +117,45 @@ class LocalTests(unittest.TestCase):
             f.develop(self.x, s, tile=64), f.develop(self.x, s), atol=2e-4
         )
 
+    def test_light_map_across_tiles(self):
+        # Include a manual print, which has a separate peripheral light mask.
+        for style in ("clean", "ember", "graphite", "neon"):
+            for spatial in (False, True):
+                s = f.Settings(style=style, spatial=spatial, adaptive=True)
+                np.testing.assert_allclose(
+                    f.develop(self.x, s, tile=49), f.develop(self.x, s), atol=2e-4
+                )
+
+    def test_keep_strong_red(self):
+        x = np.full_like(self.x, (0.78, 0.04, 0.03))
+        x[:, 80:] = 0.3
+        s = f.Settings(style="clean", adaptive=True, rolloff=True, spatial=True)
+        after = f.develop(x, s)
+        old = f.develop(x, f.replace(s, spatial=False))
+        self.assertLess(abs(after[:, :60] - x[:, :60]).mean(),
+                        abs(old[:, :60] - x[:, :60]).mean())
+
+    def test_same_size_replacement(self):
+        path = self.root / "replace.bmp"
+        Image.new("RGB", (100, 80), "red").save(path)
+        before = path.stat()
+        _, _, signature = f.read_verified(path)
+        f.read_verified(path, signature)
+        Image.new("RGB", (100, 80), "blue").save(path)
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        self.assertEqual(before.st_size, path.stat().st_size)
+        self.assertEqual(before.st_mtime_ns, path.stat().st_mtime_ns)
+        with patch.object(f, "_decode") as decode, self.assertRaises(ValueError):
+            f.read_verified(path, signature)
+        decode.assert_not_called()
+
+    def test_decoders_do_not_reopen_path(self):
+        path = self.root / "original.png"
+        path.write_bytes(f.save_bytes(self.x, "png16"))
+        with patch.object(f.np, "fromfile", side_effect=AssertionError):
+            restored, _, _ = f.read_verified(path)
+        np.testing.assert_allclose(restored, self.x, atol=1 / 65535)
+
     def test_uninformative_frame(self):
         for c in (0, 0.5, 1):
             a = np.full_like(self.x, c)
