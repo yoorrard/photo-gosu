@@ -801,14 +801,7 @@ words();
 if (EMBED) document.querySelector('.offline').remove();
 engine().catch(() => {}); // warm up; a failure is reported when a photo is added
 
-if ('serviceWorker' in navigator && !EMBED && isSecureContext) {
-  navigator.serviceWorker.register('sw.js').catch(() => {});
-  if (location.search === '?shared') {
-    navigator.serviceWorker.onmessage = ({ data }) => data.shared?.length && add(data.shared);
-    navigator.serviceWorker.ready.then((r) => r.active.postMessage('shared'));
-    history.replaceState(null, '', './');
-  }
-}
+if ('serviceWorker' in navigator && !EMBED && isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
 window.launchQueue?.setConsumer(async ({ files }) => files?.length && add(await Promise.all(files.map((f) => f.getFile()))));
 addEventListener('beforeinstallprompt', (e) => {
   e.preventDefault();

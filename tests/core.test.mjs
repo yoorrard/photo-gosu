@@ -22,6 +22,12 @@ test('the module has no imports, so it cannot reach the network, files or the cl
   assert.deepEqual(WebAssembly.Module.imports(m), []);
 });
 
+test('the web app has no way to post a photo anywhere', () => {
+  const web = (n) => readFileSync(join(HERE, '../web', n), 'utf8');
+  assert.equal(JSON.parse(web('manifest.webmanifest')).share_target, undefined, 'a share target posts photos to the host when the service worker is gone');
+  for (const n of ['app.js', 'worker.js', 'zip.js', 'sw.js', 'core/engine.js']) assert.doesNotMatch(web(n), /XMLHttpRequest|sendBeacon|WebSocket|EventSource|method:\s*['"]?(POST|PUT)|https?:\/\//i, n);
+});
+
 test('formats decode to the same picture', () => {
   g.open(fixture('plain.png'));
   const base = shot(NEUTRAL);
