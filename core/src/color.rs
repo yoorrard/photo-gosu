@@ -1,6 +1,7 @@
 //! Oklab helpers and the finishing looks, baked into one 33^3 table per render.
 
 use crate::filters::{l2s, s2l, smooth};
+use crate::style::Match;
 use crate::P;
 
 pub const N: usize = 33;
@@ -34,6 +35,10 @@ fn reach(v: [f32; 3], l: f32) -> f32 {
     let hi = v[0].max(v[1]).max(v[2]);
     let lo = v[0].min(v[1]).min(v[2]);
     ((hi - g) / (1.0 - g).max(1e-5)).max((g - lo) / g.max(1e-5))
+}
+
+pub fn reach_of(s: [f32; 3], l: f32) -> f32 {
+    reach(s.map(s2l), l)
 }
 
 /// Back to encoded sRGB. Out-of-gamut colours lose chroma at constant lightness, never clip per channel.
@@ -73,15 +78,16 @@ pub struct Look {
     pub mix: [f32; 2], // contribution of a,b to black and white density
     pub grain: f32,
     pub vignette: f32,
+    pub glow: f32, // light scattered around bright things
 }
 
 const Z: Look = Look {
     contrast: 0.0, pivot: 0.55, fade: 0.0, roll: 0.0, bright: 0.0, chroma: 0.0, vibrance: 0.0, face: 0.0,
     shadow: [0.0; 2], light: [0.0; 2], green: [0.0, 1.0, 0.0], blue: [0.0, 1.0, 0.0], orange: [0.0, 1.0, 0.0],
-    mono: 0.0, mix: [0.0; 2], grain: 0.0, vignette: 0.0,
+    mono: 0.0, mix: [0.0; 2], grain: 0.0, vignette: 0.0, glow: 0.0,
 };
 
-pub const LOOKS: [Look; 9] = [
+pub const LOOKS: [Look; 17] = [
     // 0 signature: depth in the midtones, clean separation between warm and cool
     Look { contrast: 0.15, vibrance: 0.125, shadow: [-0.0025, -0.006], light: [0.0012, 0.005], green: [-3.5, 0.94, -0.008], blue: [0.0, 1.05, -0.015], orange: [0.0, 1.025, 0.005], face: 0.16, ..Z },
     // 1 natural
@@ -95,11 +101,27 @@ pub const LOOKS: [Look; 9] = [
     // 5 golden hour
     Look { contrast: 0.08, roll: 0.02, bright: 0.012, vibrance: 0.09, shadow: [0.005, 0.004], light: [0.013, 0.036], green: [-14.0, 0.90, 0.0], blue: [-6.0, 0.84, 0.0], orange: [0.0, 1.06, 0.010], vignette: 0.12, face: 0.16, ..Z },
     // 6 vivid travel
-    Look { contrast: 0.16, chroma: 0.05, vibrance: 0.22, shadow: [-0.002, -0.006], light: [0.001, 0.005], green: [-2.0, 1.02, -0.008], blue: [-2.0, 1.12, -0.022], orange: [0.0, 1.05, 0.004], face: 0.16, ..Z },
+    Look { contrast: 0.24, chroma: 0.11, vibrance: 0.42, shadow: [-0.002, -0.006], light: [0.001, 0.005], green: [2.0, 1.08, -0.014], blue: [-2.0, 1.18, -0.034], orange: [0.0, 1.07, 0.004], face: 0.28, ..Z },
     // 7 silver: long tonal scale
-    Look { contrast: 0.17, fade: 0.006, roll: 0.012, mono: 1.0, mix: [0.16, 0.14], grain: 0.28, vignette: 0.18, ..Z },
+    Look { contrast: 0.10, fade: 0.010, roll: 0.016, bright: 0.012, mono: 1.0, mix: [0.14, 0.10], grain: 0.24, vignette: 0.10, ..Z },
     // 8 noir: deep blacks, luminous subject
-    Look { contrast: 0.40, pivot: 0.58, roll: 0.01, mono: 1.0, mix: [0.26, 0.24], grain: 0.42, vignette: 0.42, ..Z },
+    Look { contrast: 0.46, pivot: 0.60, roll: 0.01, mono: 1.0, mix: [0.32, 0.34], grain: 0.42, vignette: 0.48, ..Z },
+    // 9 calm: few, earthy colours and a soft scale, so that shape and light carry the picture
+    Look { contrast: 0.02, fade: 0.014, roll: 0.030, bright: 0.015, chroma: -0.20, shadow: [0.0010, 0.0035], light: [0.0020, 0.0075], green: [-10.0, 0.72, 0.004], blue: [-6.0, 0.74, 0.008], orange: [2.0, 0.97, 0.0], face: 0.10, ..Z },
+    // 10 cool: crisp, clean blue-white light
+    Look { contrast: 0.12, bright: 0.020, chroma: -0.05, vibrance: 0.08, shadow: [-0.007, -0.014], light: [-0.006, -0.013], green: [12.0, 0.84, 0.0], blue: [-4.0, 1.12, -0.012], orange: [0.0, 0.93, 0.010], face: 0.20, ..Z },
+    // 11 dawn: dim violet-blue air
+    Look { contrast: 0.03, fade: 0.020, roll: 0.045, bright: -0.030, chroma: -0.18, shadow: [0.003, -0.024], light: [0.005, -0.016], green: [10.0, 0.70, -0.010], blue: [6.0, 0.95, -0.010], orange: [-4.0, 1.04, 0.0], vignette: 0.12, glow: 0.10, face: 0.10, ..Z },
+    // 12 vintage: an old print, faded blacks and yellowed whites
+    Look { contrast: -0.02, fade: 0.052, roll: 0.045, chroma: -0.16, shadow: [0.010, -0.003], light: [0.003, 0.034], green: [-22.0, 0.70, 0.0], blue: [-28.0, 0.66, 0.006], orange: [4.0, 0.98, 0.0], grain: 0.36, vignette: 0.14, face: 0.10, ..Z },
+    // 13 pastel: light, rosy and soft
+    Look { contrast: -0.16, fade: 0.028, roll: 0.012, bright: 0.085, chroma: -0.08, vibrance: 0.12, shadow: [0.008, -0.007], light: [0.010, 0.001], green: [12.0, 0.76, 0.030], blue: [4.0, 0.88, 0.034], orange: [-4.0, 0.98, 0.014], face: 0.12, glow: 0.10, ..Z },
+    // 14 forest: deep, quiet greens
+    Look { contrast: 0.14, fade: 0.012, roll: 0.015, bright: -0.034, chroma: -0.12, shadow: [-0.013, -0.001], light: [-0.002, 0.014], green: [8.0, 0.68, -0.050], blue: [-20.0, 0.58, -0.010], orange: [4.0, 1.0, 0.0], grain: 0.10, vignette: 0.22, face: 0.12, ..Z },
+    // 15 neon: city lights in violet and cyan
+    Look { contrast: 0.26, chroma: 0.05, vibrance: 0.22, shadow: [0.010, -0.032], light: [0.017, -0.008], green: [28.0, 0.90, -0.010], blue: [8.0, 1.14, -0.010], orange: [-10.0, 1.06, 0.0], face: 0.20, glow: 0.26, vignette: 0.20, ..Z },
+    // 16 sepia: warm black and white
+    Look { contrast: 0.06, fade: 0.032, roll: 0.045, mono: 1.0, mix: [0.14, 0.10], shadow: [0.011, 0.020], light: [0.009, 0.034], grain: 0.28, vignette: 0.14, ..Z },
 ];
 
 fn band(h: f32, center: f32, half: f32) -> f32 {
@@ -116,8 +138,16 @@ fn curve(l: f32, k: f32, p: f32) -> f32 {
     l + k * (l - p) * q * 2.6
 }
 
+/// Number of the look that follows another photo.
+pub const LIKE: usize = 32;
+
+pub fn look(p: &P) -> &'static Look {
+    let i = p.look as usize;
+    &LOOKS[if i == LIKE { 1 } else { i.min(LOOKS.len() - 1) }]
+}
+
 pub fn finish(s: [f32; 3], p: &P) -> [f32; 3] {
-    let k = LOOKS[(p.look as usize).min(LOOKS.len() - 1)];
+    let k = look(p);
     let z = p.look_amount.clamp(0.0, 1.5);
     let [mut l, mut a, mut b] = oklab(s);
     let own = reach(s.map(s2l), l);
@@ -177,7 +207,7 @@ pub fn finish(s: [f32; 3], p: &P) -> [f32; 3] {
 }
 
 /// Correction table from the network followed by look and sliders. Stored [b][g][r] as RGB triples.
-pub fn bake(net: Option<&[f32]>, nn: usize, p: &P) -> Vec<[f32; 4]> {
+pub fn bake(net: Option<&[f32]>, nn: usize, p: &P, like: Option<&Match>) -> Vec<[f32; 4]> {
     let mut out = Vec::with_capacity(N * N * N);
     let k = 1.0 / (N - 1) as f32;
     let amt = p.strength;
@@ -192,6 +222,9 @@ pub fn bake(net: Option<&[f32]>, nn: usize, p: &P) -> Vec<[f32; 4]> {
                     for i in 0..3 {
                         s[i] = (s[i] + amt * (d[i] - near * white[i])).clamp(0.0, 1.0);
                     }
+                }
+                if let Some(m) = like {
+                    s = m.apply(s);
                 }
                 let o = finish(s, p);
                 out.push([o[0], o[1], o[2], 0.0]);

@@ -7,12 +7,13 @@ import { randomBytes } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
-import { load, LOOKS, NEUTRAL } from './node.mjs';
+import { LIKE, load, LOOKS, NEUTRAL } from './node.mjs';
 
 const HELP = `photo-gosu PHOTO|FOLDER ... [options]
 
   -o, --out DIR        where to put results (default: a "gosu" folder beside each photo)
   -l, --look NAME      ${LOOKS.join(' ')}
+      --like PHOTO     follow the light and colour of this photo instead of a look
       --strength N     0..1.5   automatic developing (default 1)
       --look-amount N  0..1.5   strength of the look (default 1)
       --blur N         0..1     background blur, uses the depth model
@@ -49,9 +50,9 @@ async function keep(dir, stem, ext, data) {
 async function develop(g, path, o) {
   const started = performance.now();
   g.open(await readFile(path));
-  const p = { ...g.auto, ...o.params };
+  const p = { ...g.auto, ...o.params, ...(o.like && { look: LIKE, like: o.like }) };
   if (o.ratio || o.compose) {
-    const [a, b] = (o.ratio ?? '0:1').split(':').map(Number), { gain, ...crop } = g.compose(p, a / b);
+    const [a, b] = (o.ratio ?? '0:1').split(':').map(Number), { gain, mark, ...crop } = g.compose(p, a / b);
     Object.assign(p, crop);
   }
   if (p.blur > 0) g.depth();
@@ -103,7 +104,7 @@ async function main() {
   let a;
   try {
     const s = (short) => ({ type: 'string', ...(short && { short }) }), b = { type: 'boolean' };
-    a = parseArgs({ allowPositionals: true, options: { out: s('o'), look: s('l'), strength: s(), 'look-amount': s(), blur: s(), ratio: s(), set: { ...s(), multiple: true }, size: s('s'), format: s('f'), quality: s('q'), compare: b, compose: b, anonymous: b, jobs: s(), json: b, help: { ...b, short: 'h' } } });
+    a = parseArgs({ allowPositionals: true, options: { out: s('o'), look: s('l'), like: s(), strength: s(), 'look-amount': s(), blur: s(), ratio: s(), set: { ...s(), multiple: true }, size: s('s'), format: s('f'), quality: s('q'), compare: b, compose: b, anonymous: b, jobs: s(), json: b, help: { ...b, short: 'h' } } });
   } catch (e) {
     return fail(e.message);
   }
@@ -122,6 +123,7 @@ async function main() {
       if (!LOOKS.includes(v.look)) throw new Error(`looks: ${LOOKS.join(' ')}`);
       params.look = LOOKS.indexOf(v.look);
     }
+    if (v.look !== undefined && v.like !== undefined) throw new Error('choose either --look or --like');
     if (v.format && !EXT[v.format]) throw new Error(`formats: ${Object.keys(EXT).join(' ')}`);
     if (v.ratio && !/^\d+(\.\d+)?:\d+(\.\d+)?$/.test(v.ratio)) throw new Error('ratio looks like 4:5');
     if (v.ratio && v.ratio.split(':').some((n) => !(+n > 0))) throw new Error('ratio needs two numbers above zero');
@@ -137,7 +139,18 @@ async function main() {
     else photos.push(p);
   }
   if (!photos.length) return fail('no photos found');
-  const job = { params, ratio: v.ratio, compose: v.compose, size: Math.round(+(v.size ?? 0)), format: v.format ?? 'jpeg', quality: +(v.quality ?? 95), compare: v.compare, anonymous: v.anonymous, out: v.out && resolve(v.out) };
+  let like;
+  if (v.like !== undefined) {
+    const g = await load();
+    try {
+      g.open(await readFile(v.like));
+      const r = g.render(NEUTRAL, { edge: 256, format: 'original' });
+      like = g.measure(r.data, r.width, r.height);
+    } catch (e) {
+      return fail(`${v.like}: ${REASON[e.code] ?? e.code ?? e.message}`);
+    }
+  }
+  const job = { params, like, ratio: v.ratio, compose: v.compose, size: Math.round(+(v.size ?? 0)), format: v.format ?? 'jpeg', quality: +(v.quality ?? 95), compare: v.compare, anonymous: v.anonymous, out: v.out && resolve(v.out) };
   const cores = availableParallelism?.() ?? cpus().length;
   const jobs = Math.min(photos.length, Math.round(+(v.jobs ?? Math.max(1, Math.min(cores - 1, 6, Math.floor(freemem() / 1e9))))));
   let bad = 0;

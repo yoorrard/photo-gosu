@@ -9,7 +9,7 @@ use crate::filters::*;
 use crate::io::{Image, Px};
 use crate::lens;
 use crate::nn::{Model, Tensor};
-use crate::P;
+use crate::{style, P, PARAMS};
 
 pub const PROXY: usize = 1024;
 const NET: usize = 192;
@@ -25,6 +25,7 @@ pub struct Models {
     pub subject: Option<Model>,
     pub depth: Vec<(usize, usize, Model)>,
     pub frame: Option<Model>, // judge of framing
+    pub level: Option<Model>, // reads how far the camera was turned
 }
 
 /// Three planes of encoded values.
@@ -57,6 +58,9 @@ pub struct Session {
     pub clipped: f32,
     pub mono: bool,
     pub cut: [Option<Cut>; 3], // thumbnails, quick preview, full preview
+    pub set: [f32; PARAMS],    // suggested settings
+    like: Vec<f32>,            // manner of another photo
+    own: Option<[f32; style::SIZE]>,
 }
 
 pub fn reduce(im: &Image, edge: usize) -> Planes {
@@ -356,6 +360,43 @@ pub fn horizon(p: &Planes) -> (f32, f32) {
     best
 }
 
+/// Turn of the camera as read by the level network. Returns (degrees that set it right, belief 0..1).
+fn level(net: &Model, p: &Planes) -> Option<(f32, f32)> {
+    const S: usize = 224;
+    const BINS: usize = 49; // -12 to 12 degrees in halves
+    let side = p.w.min(p.h);
+    if side < 48 {
+        return None;
+    }
+    let room = p.w.max(p.h) - side;
+    let mut sum = vec![0f32; BINS];
+    // both ends of the photo, so that all of it is seen
+    let ends: &[usize] = if room * 12 < side { &[room / 2] } else { &[0, room] };
+    for &at in ends {
+        let (x0, y0) = if p.w > p.h { (at, 0) } else { (0, at) };
+        let mut data = Vec::with_capacity(3 * S * S);
+        for c in &p.c {
+            let part: Vec<f32> = (y0..y0 + side).flat_map(|y| c[y * p.w + x0..y * p.w + x0 + side].iter().cloned()).collect();
+            data.extend(scale(&part, side, side, S, S).iter().map(|v| (v - 0.45) / 0.25));
+        }
+        let out = net.run(vec![Tensor { shape: vec![1, 3, S, S], data }]);
+        let v = &out.first()?.data;
+        if v.len() != BINS {
+            return None;
+        }
+        let top = v.iter().cloned().fold(f32::MIN, f32::max);
+        let all: f32 = v.iter().map(|x| (x - top).exp()).sum();
+        for (s, x) in sum.iter_mut().zip(v) {
+            *s += (x - top).exp() / all / ends.len() as f32;
+        }
+    }
+    let near = |k: usize| sum[k.saturating_sub(2)..(k + 3).min(BINS)].iter().sum::<f32>();
+    let k = (0..BINS).fold(0, |a, b| if near(b) > near(a) { b } else { a });
+    let sure = near(k);
+    let deg = (k.saturating_sub(2)..(k + 3).min(BINS)).map(|i| sum[i] * (i as f32 * 0.5 - 12.0)).sum::<f32>() / sure.max(1e-6);
+    Some((-deg, sure))
+}
+
 /// How far the camera was tipped back or down, from upright edges that lean towards each other.
 /// Returns (tip in degrees, roll in degrees, trust 0..1).
 pub fn upright(p: &Planes) -> (f32, f32, f32) {
@@ -460,7 +501,14 @@ impl Session {
             col += r[i].max(g[i]).max(b[i]) - r[i].min(g[i]).min(b[i]);
         }
         let n = r.len() as f32;
-        let (angle, angle_trust) = horizon(&proxy);
+        let (mut angle, mut angle_trust) = horizon(&proxy);
+        if let Some((deg, sure)) = m.level.as_ref().and_then(|net| level(net, &proxy)) {
+            // long edges are exact when they mean the same thing; on their own they are easily fooled by a slope
+            if (deg - angle).abs() > 1.2 || angle_trust < 0.3 {
+                angle = deg;
+            }
+            angle_trust = sure;
+        }
         let mut s = Session {
             noise: noise(&src),
             soft: softness(&src),
@@ -474,11 +522,35 @@ impl Session {
             clipped: hot as f32 / n,
             mono: col / n < 0.006,
             cut: [None, None, None],
+            set: P::read(&[]).write(),
+            like: Vec::new(),
+            own: None,
             src,
             proxy,
         };
         s.find_subject(m);
         s
+    }
+
+    /// Takes over the manner of another photo for look 32. False when the numbers are not usable.
+    pub fn follow(&mut self, v: &[f32]) -> bool {
+        self.like = v.to_vec();
+        if self.own.is_none() {
+            // this photo as corrected, before any look and any colour slider
+            let p = P { look: 1.0, contrast: 0.0, warmth: 0.0, tint: 0.0, saturation: 0.0, blur: 0.0, glow: 0.0, grain: 0.0, ..P::read(&self.set) };
+            let kept = self.cut[0].take();
+            let im = render(self, &p, 160, false);
+            self.cut[0] = kept;
+            if let Px::U8(v) = &im.px {
+                let px: Vec<[f32; 3]> = v.chunks_exact(3).map(|c| [c[0], c[1], c[2]].map(|v| v as f32 / 255.0)).collect();
+                self.own = Some(style::measure(&px, im.w, im.h));
+            }
+        }
+        self.manner(&P { look: color::LIKE as f32, ..P::read(&[]) }).is_some()
+    }
+
+    fn manner(&self, p: &P) -> Option<style::Match> {
+        self.own.filter(|_| p.look as usize == color::LIKE).and_then(|own| style::Match::new(own, &self.like, p.look_amount))
     }
 
     fn find_subject(&mut self, m: &Models) {
@@ -745,6 +817,8 @@ pub struct Cut {
     img: Image,
     w: usize,
     h: usize,
+    rgb: [Vec<f32>; 3],
+    span: f32, // long side of the whole photo in map pixels
     y: Vec<f32>,
     a: Vec<f32>,
     b: Vec<f32>,
@@ -761,6 +835,7 @@ struct Maps<'a> {
     cut: &'a Cut,
     ev: Vec<f32>,
     bg: Option<lens::Layer>,
+    glow: Option<(f32, [Vec<f32>; 3])>,
 }
 
 const SLAB: usize = 192;
@@ -785,7 +860,8 @@ fn cut(s: &Session, view: &View, key: [u32; 7]) -> Cut {
             grid[i * BINS + z] = g[i];
         }
     }
-    Cut { key, shrink: view.step().0.max(1.0), w: pw, h: ph, subject: place(&s.subject), depth: place(&s.depth), img, y, a, b, a2, b2, grid, clean: None, lens: None }
+    let span = s.src.w.max(s.src.h) as f32 / view.step().0 * pw as f32 / img.w as f32;
+    Cut { key, shrink: view.step().0.max(1.0), rgb: proxy.c, span, w: pw, h: ph, subject: place(&s.subject), depth: place(&s.depth), img, y, a, b, a2, b2, grid, clean: None, lens: None }
 }
 
 pub fn render(s: &mut Session, p: &P, edge: usize, deep: bool) -> Image {
@@ -816,9 +892,10 @@ fn render_cut(s: &Session, c: &mut Cut, p: &P, deep: bool) -> Image {
     let shrink = c.shrink;
     let sigma = s.noise / shrink.min(4.0);
     let soft = if shrink > 1.3 { s.soft * 0.35 } else { s.soft };
-    let look = color::LOOKS[(p.look as usize).min(color::LOOKS.len() - 1)];
+    let look = color::look(p);
     let grain = (p.grain + look.grain * p.look_amount).clamp(0.0, 1.0);
-    let table = bake(Some(&s.made.lut), LUT_N, p);
+    let like = s.manner(p);
+    let table = bake(Some(&s.made.lut), LUT_N, p, like.as_ref());
 
     // previews keep their cleaned strips, exports process and drop one strip at a time
     let keep = w * h <= 4_000_000;
@@ -838,7 +915,9 @@ fn render_cut(s: &Session, c: &mut Cut, p: &P, deep: bool) -> Image {
     } else {
         None
     };
-    let maps = Maps { cut: c, ev, bg };
+    let g = (p.glow + look.glow * p.look_amount).clamp(0.0, 1.0);
+    let glow = (g > 0.0).then(|| (0.42 * g, scatter(c)));
+    let maps = Maps { cut: c, ev, bg, glow };
     let mut o8: Vec<u8> = Vec::new();
     let mut o16: Vec<u16> = Vec::new();
     if deep { o16.reserve_exact(w * h * 3) } else { o8.reserve_exact(w * h * 3) }
@@ -919,9 +998,23 @@ fn grain_at(t: &[f32], x: f32, y: f32) -> f32 {
     a + (b - a) * v
 }
 
+/// Where light lands that a mist filter or the film base throws sideways, in linear light.
+fn scatter(c: &Cut) -> [Vec<f32>; 3] {
+    let [r, g, b] = &c.rgb;
+    // what reached full scale was brighter than the file can say
+    let over: Vec<f32> = r.iter().zip(g).zip(b).map(|((r, g), b)| 1.0 + 2.0 * smooth((r + g + b) / 3.0, 0.90, 1.0)).collect();
+    // long waves travel furthest through the film, so the wide part of the halo is a little warmer
+    const FAR: [f32; 3] = [1.08, 1.0, 0.86];
+    std::array::from_fn(|i| {
+        let l: Vec<f32> = c.rgb[i].iter().zip(&over).map(|(v, o)| s2l(*v) * o).collect();
+        let (near, far) = (blur(&l, c.w, c.h, 0.006 * c.span), blur(&l, c.w, c.h, 0.032 * c.span));
+        near.iter().zip(&far).map(|(n, f)| 0.55 * n + 0.45 * f * FAR[i]).collect()
+    })
+}
+
 /// Light direction a retoucher would add: lift the subject, quiet the surroundings, hold the corners.
 fn light(p: &P, s: &Session, subject: &[f32], y: &[f32], w: usize, h: usize) -> Vec<f32> {
-    let look = color::LOOKS[(p.look as usize).min(color::LOOKS.len() - 1)];
+    let look = color::look(p);
     let mut ev = vec![0f32; w * h];
     let (mut fx, mut fy) = (0.5f32, 0.5f32);
     let strength = p.subject * s.subject_trust;
@@ -1092,6 +1185,7 @@ fn develop(
     let mut rows = vec![vec![0f32; mw]; 5];
     let mut col = vec![[0f32; BINS + 1]; GRID];
     let mut line = vec![[0f32; 4]; w]; // base, base2, ev
+    let mut mist = vec![vec![0f32; mw]; if m.glow.is_some() { 3 } else { 0 }];
     for y in y0..y1 {
         let f = ((y as f32 + 0.5) * mh as f32 / h as f32 - 0.5).clamp(0.0, (mh - 1) as f32);
         let (j, v) = (f as usize, f.fract());
@@ -1099,6 +1193,13 @@ fn develop(
         for (o, q) in rows.iter_mut().zip([&c.a, &c.b, &c.a2, &c.b2, &m.ev]) {
             for ((o, a), b) in o.iter_mut().zip(&q[j * mw..(j + 1) * mw]).zip(&q[j1 * mw..(j1 + 1) * mw]) {
                 *o = a + (b - a) * v;
+            }
+        }
+        if let Some((_, g)) = &m.glow {
+            for (o, q) in mist.iter_mut().zip(g) {
+                for ((o, a), b) in o.iter_mut().zip(&q[j * mw..(j + 1) * mw]).zip(&q[j1 * mw..(j1 + 1) * mw]) {
+                    *o = a + (b - a) * v;
+                }
             }
         }
         let f = ((y as f32 + 0.5) * GRID as f32 / h as f32 - 0.5).clamp(0.0, (GRID - 1) as f32);
@@ -1156,6 +1257,17 @@ fn develop(
             c = c.map(|v| (v * k).clamp(0.0, 1.0));
             if let Some(bg) = &m.bg {
                 c = bg.mix(c, x, y, w, h);
+            }
+            if let Some((k, _)) = &m.glow {
+                let (i, i1, t) = hx[x];
+                let far: [f32; 3] = std::array::from_fn(|n| mist[n][i] + (mist[n][i1] - mist[n][i]) * t);
+                // haze from ordinary surroundings is held back so that blacks stay black
+                let lit = 0.25 + 0.75 * smooth(0.2126 * far[0] + 0.7152 * far[1] + 0.0722 * far[2], 0.12, 0.60);
+                for n in 0..3 {
+                    let e = s2l(c[n]);
+                    let d = far[n] - e;
+                    c[n] = l2s((e + k * d * if d > 0.0 { lit } else { 0.6 }).min(1.0));
+                }
             }
             let g = exp2(ev * G);
             let mut o = [0f32; 3];

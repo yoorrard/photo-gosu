@@ -1,4 +1,4 @@
-import { NEUTRAL, LOOKS } from './core/engine.js';
+import { LIKE, LOOKS, NEUTRAL } from './core/engine.js';
 import { language, paint as speak, t } from './i18n.js';
 import { Zip } from './zip.js';
 
@@ -75,13 +75,14 @@ let cur = null, loaded = null, tab = 'look', ratio = null, compare = false, zoom
 
 const TOOLS = {
   look: [['strength', 0, 1.5], ['lookAmount', 0, 1.5]],
-  light: [['exposure', -2, 2], ['contrast', -1, 1], ['highlights', -1, 1], ['shadows', -1, 1]],
+  light: [['exposure', -2, 2], ['contrast', -1, 1], ['highlights', -1, 1], ['shadows', -1, 1], ['glow', 0, 1]],
   hue: [['warmth', -1, 1], ['tint', -1, 1], ['saturation', -1, 1]],
   detail: [['clarity', -1, 1.5], ['sharpen', 0, 2], ['denoise', 0, 1.5], ['grain', 0, 1]],
   lens: [['blur', 0, 1], ['subject', 0, 1.5], ['vignette', -1, 1]],
   frame: [['angle', -15, 15], ['upright', -20, 20]],
 };
 const RATIOS = [['best', -1], ['whole', 0], ['free', null], ['1:1', 1], ['4:5', 0.8], ['3:4', 0.75], ['9:16', 9 / 16], ['3:2', 1.5], ['4:3', 4 / 3], ['16:9', 16 / 9]];
+const FILTERS = [0, LIKE, 2, 10, 9, 13, 3, 12, 4, 5, 11, 14, 15, 6, 1, 7, 8, 16]; // order on screen
 const FULL = { cropX0: 0, cropY0: 0, cropX1: 1, cropY1: 1 };
 const DEGREES = ['angle', 'upright'];
 const PLACE = ['angle', 'upright', 'focusX', 'focusY', 'turn', ...Object.keys(FULL)];
@@ -127,6 +128,7 @@ function setThumb(i, blob) {
 }
 
 function leave() {
+  dirty = false;
   if ($('save').open) $('save').close();
   // ending the worker releases every byte of the photos it held
   worker?.terminate();
@@ -407,6 +409,23 @@ async function setRatio(name, r) {
   panel();
   if (r < 0 && crop.cropX1 - crop.cropX0 > 0.995) tell(t('fine'));
 }
+/** frames worth trying, beside the plain shapes */
+async function offers() {
+  const i = cur, key = JSON.stringify([i.over.turn, params(i).angle, params(i).upright]);
+  if (i.offers?.key !== key) {
+    const list = await lane(() => cur === i && loaded === i && call('frames', { params: params(i) })).catch(() => null);
+    if (!list) return;
+    i.offers = { key, list };
+  }
+  const e = $('offers');
+  if (cur !== i || tab !== 'frame' || !e || !i.offers.list.length) return;
+  e.hidden = false;
+  e.replaceChildren(...i.offers.list.map(({ gain, mark, ...crop }, n) => {
+    const b = h('button', { type: 'button', className: 'chip', textContent: t('suggest', { n: n + 1 }), onclick: () => ((ratio = 'free'), edit(crop, true), panel()) });
+    b.ariaPressed = Object.keys(crop).every((k) => Math.abs(crop[k] - params(i)[k]) < 1e-4);
+    return b;
+  }));
+}
 box.addEventListener('pointerdown', (e) => {
   e.stopPropagation();
   const r = frame.getBoundingClientRect(), p = params(cur), h = e.target.dataset.h, a = [p.cropX0, p.cropY0, p.cropX1, p.cropY1];
@@ -451,8 +470,10 @@ async function turn(kind) {
 
 /* ---------- editing ---------- */
 
-let gesture = false;
+let gesture = false, dirty = false; // dirty: edits that were not saved yet
+addEventListener('beforeunload', (e) => dirty && e.preventDefault());
 function remember() {
+  dirty = true;
   cur.past.push(cur.over);
   if (cur.past.length > 60) cur.past.shift();
   cur.next = [];
@@ -531,12 +552,15 @@ function panel() {
   const top = [];
   if (tab === 'look') {
     const p = params(cur);
-    top.push(h('div', { className: 'looks', id: 'looks' }, ...LOOKS.map((name, n) => {
-      const b = h('button', { type: 'button' }, h('canvas', { width: 1, height: 1 }), h('span', { textContent: t(name) }));
+    top.push(h('div', { className: 'looks', id: 'looks' }, ...FILTERS.map((n) => {
+      const b = h('button', { type: 'button' }, h('canvas', { width: 1, height: 1 }), h('span', { textContent: t(n === LIKE ? 'like' : LOOKS[n]) }));
       b.ariaPressed = p.look === n;
+      if (n === LIKE && !p.like) b.className = 'plus';
       b.onclick = () => {
+        // the first press, and a press on the chosen one, asks which photo to follow
+        if (n === LIKE && (!cur.over.like || cur.over.look === LIKE)) return $('ref').click();
         edit({ look: n }, true);
-        [...$('looks').children].forEach((c, k) => (c.ariaPressed = k === n));
+        [...$('looks').children].forEach((c, k) => (c.ariaPressed = FILTERS[k] === n));
       };
       return b;
     })));
@@ -549,6 +573,8 @@ function panel() {
     top.push(h('p', { className: 'note', textContent: t('tap') }));
   }
   if (tab === 'frame') {
+    top.push(h('div', { className: 'chips', id: 'offers', hidden: true }));
+    offers();
     top.push(h('div', { className: 'chips' }, ...RATIOS.map(([n, r]) => chip(/\d/.test(n) ? n : t(n), ratio === n, () => setRatio(n, r)))));
     top.push(h('div', { className: 'chips' }, ...['left', 'right', 'flip'].map((k) => chip(t(k), false, () => turn(k)))));
   }
@@ -594,13 +620,30 @@ let lookTurn = 0;
 async function looks() {
   const turn = ++lookTurn, i = cur;
   if (tab !== 'look' || !$('looks')) return;
-  for (let n = 0; n < LOOKS.length; n++) {
+  for (const [at, n] of FILTERS.entries()) {
+    if (n === LIKE && !i.over.like) continue;
     if (queued || turn !== lookTurn || cur !== i || loaded !== i || !$('looks')) return;
     const r = await lane(() => loaded === i && call('render', { params: { ...params(i), look: n, blur: 0, grain: 0 }, edge: 260, format: 'rgba' })).catch(() => null);
-    const c = $('looks')?.children[n]?.firstChild;
+    const c = $('looks')?.children[at]?.firstChild;
     if (r && c) put(c, r);
   }
 }
+
+// the manner of another photo; the photo itself is only measured, on this device
+$('ref').onchange = async (e) => {
+  const file = e.target.files[0], i = cur;
+  e.target.value = '';
+  if (!file || !i?.auto) return;
+  try {
+    const like = await lane(() => call('measure', { file }));
+    if (cur !== i) return;
+    edit({ look: LIKE, like }, true);
+    panel();
+    looks();
+  } catch (x) {
+    tell(t(x.message));
+  }
+};
 
 let lensHeld = false; // the pack was downloaded earlier in this visit
 async function lens() {
@@ -724,6 +767,7 @@ $('down').onclick = async () => {
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 60000);
   }
+  dirty = false;
   $('made').textContent = t('saved');
 };
 $('share').onclick = () => navigator.share({ files: result.files }).then(() => $('save').close(), () => {});

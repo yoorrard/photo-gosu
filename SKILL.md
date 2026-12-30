@@ -28,10 +28,14 @@ The automatic result is made for each photo separately and is the right default.
 | just make it good | none |
 | natural, not strong | `--look natural`, or `--strength 0.6 --look-amount 0.6` |
 | bright and airy / film / cinematic / sunset / vivid | `--look airy` `film` `cinema` `golden` `vivid` |
+| calm, muted, earthy | `--look calm` |
+| cool blue, dawn, old photo, soft pastel, deep forest, neon night, sepia | `--look cool` `dawn` `vintage` `pastel` `forest` `neon` `sepia` |
 | black and white, soft / dramatic | `--look silver` / `--look noir` |
+| "make it look like this photo" | `--like PHOTO` (light and colour only; the reference is measured locally) |
 | blur the background | `--blur 0.5` (0.3 subtle, 0.8 strong) |
 | Instagram portrait, square, story | `--ratio 4:5`, `1:1`, `9:16`, with `--size 2048` |
 | brighter, warmer, less colour | `--set exposure=0.4`, `--set warmth=0.3`, `--set saturation=-0.3` |
+| dreamy light around lamps and windows | `--set glow=0.4` |
 | lift shadows, save bright sky | `--set shadows=0.5`, `--set highlights=-0.5` |
 | better composition, tighter framing | `--compose` (keeps the shape of the photo, never cuts the subject) |
 | undo levelling or building correction | `--set angle=0`, `--set upright=0` (degrees) |

@@ -38,6 +38,7 @@
 !/docs/developers.md
 !/docs/images/
 !/docs/images/*.jpg
+!/docs/images/*.svg
 !/core/
 /core/*
 !/core/.gitignore

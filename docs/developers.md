@@ -37,7 +37,9 @@ gosu.close(); // 메모리에서 사진을 지웁니다
 CSP를 쓰는 사이트라면 `script-src`에 `'wasm-unsafe-eval'`이 필요합니다.
 
 - `gosu.auto`는 이 사진에 권하는 설정이고 `NEUTRAL`은 아무것도 바꾸지 않는 설정입니다. 둘 다 같은 이름의 숫자를 담고 있어 원하는 값만 바꿔 넘기면 됩니다.
-- `look`은 0부터 8까지이며 순서는 `LOOKS`와 같습니다.
+- `look`은 0부터 16까지이며 순서는 `LOOKS`와 같습니다.
+- 다른 사진의 분위기를 따르려면 `const like = gosu.measure(rgba, w, h)`로 그 사진을 재고 `gosu.render({ ...gosu.auto, look: LIKE, like })`로 현상합니다. `like`는 밝기 분포와 색의 평균을 담은 숫자 60개 미만의 목록이라 원래 사진을 되살릴 수 없습니다.
+- `gosu.frames(설정)`은 서로 다른 추천 구도를 최대 3개 돌려줍니다.
 - `gosu.facts`에는 크기, 노이즈, 기울기, 주인공 위치 같은 측정값이 있습니다.
 - `edge`는 결과의 긴 변입니다. 0이면 원래 크기입니다.
 - 형식은 `rgba`, `jpeg`, `png`, `png16`, `original`(보정 전 화면)입니다.
@@ -65,7 +67,7 @@ Python은 저장소를 받은 뒤 `pip install wasmtime`만 하면 됩니다. �
 1. 저장소의 Settings → Pages에서 Source를 **GitHub Actions**로 고릅니다.
 2. Actions → **Publish web app** → **Run workflow**를 누릅니다.
 
-**Vercel, Netlify, Cloudflare Pages**는 저장소를 연결하고 게시할 폴더를 `web`으로 정하면 됩니다. 빌드 명령은 비워 둡니다. 보안 헤더는 `vercel.json`과 `web/_headers`에 들어 있습니다.
+**Cloudflare Pages, Netlify, Vercel**은 저장소를 연결하고 게시할 폴더를 `web`으로 정하면 됩니다. 빌드 명령은 비워 둡니다. 보안 헤더는 `web/_headers`와 `vercel.json`에 들어 있습니다. 이용자가 많아질 것 같으면 정적 파일 전송량에 요금이 없는 Cloudflare를 권합니다.
 
 서버가 하는 일은 파일을 내려 주는 것뿐입니다. 이용자가 늘어도 사진 처리 비용이 생기지 않습니다.
 
@@ -99,5 +101,7 @@ npm run test:web
 3. `factors.py` 노출, 피부, 흰색, 채도 과잉처럼 [사진의 요소](aesthetics.md) 가운데 잴 수 있는 것을 하나씩 채점합니다. 여기서 드러난 약점을 `train.py --factors 1`로 다시 학습합니다. 새 모델은 이 표에서 뒤로 밀리는 요소가 없을 때만 바꿉니다.
 4. `export.py` 결과를 `tone.gsu`, `basis.bin`으로 바꿉니다.
 5. `collect.py`, `compose.py`, `export_compose.py` 공개 사진 수백만 장에서 완성도 높은 사진을 골라 구도 추천 모델(`frame.gsu`)을 학습합니다. 사진가가 정한 틀은 좋은 예, 같은 사진을 아무렇게나 자르거나 기울인 것은 나쁜 예입니다.
+
+6. `level.py`, `export_level.py` 평범한 공개 사진을 아는 각도만큼 돌리고 그 각도를 맞히게 해 수평 모델(`level.gsu`)을 학습합니다. 수평을 알 수 없는 사진에는 모른다고 답하게 합니다.
 
 사용 조건이 자유로운 사진만 쓰면 결과 모델도 자유롭게 배포할 수 있습니다.

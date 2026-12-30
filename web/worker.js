@@ -54,6 +54,21 @@ const ops = {
   open,
   render: ({ params, edge, format, quality }) => g.render(params, { edge, format, quality }),
   compose: ({ params, ratio }) => g.compose(params, ratio),
+  frames: ({ params }) => g.frames(params, 3),
+  /** manner of another photo; read beside the open one, which stays as it is */
+  async measure({ file }) {
+    const t = new Gosu(module);
+    try {
+      t.open(new Uint8Array(await file.arrayBuffer()));
+      const r = t.render({}, { edge: 256, format: 'original' });
+      return t.measure(r.data, r.width, r.height);
+    } catch {
+      const b = await createImageBitmap(file, { resizeWidth: 256, resizeQuality: 'high' }).catch(() => { throw new GosuError('unsupported'); });
+      const c = new OffscreenCanvas(b.width, b.height).getContext('2d');
+      c.drawImage(b, 0, 0);
+      return g.measure(new Uint8Array(c.getImageData(0, 0, b.width, b.height).data.buffer), b.width, b.height);
+    }
+  },
   lens({ depth }) {
     if (depth) {
       parts.depth = depth;

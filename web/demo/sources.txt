@@ -1,0 +1,9 @@
+Before and after pictures: public domain or CC0 photos from PD12M (https://huggingface.co/datasets/Spawning/PD12M), developed with Photo Gosu.
+
+hero  https://pd12m.s3.us-west-2.amazonaws.com/images/2445155e-183d-525c-b5c2-7dac2b46c44b.jpeg
+a  https://pd12m.s3.us-west-2.amazonaws.com/images/54992f0d-d6fe-5ae1-97dd-d61d35350352.jpeg
+b  https://pd12m.s3.us-west-2.amazonaws.com/images/02b1153a-9fcb-528e-b44d-f46fe6a3fd90.jpeg
+c  https://pd12m.s3.us-west-2.amazonaws.com/images/0163d29e-2226-5192-9bbb-5a0dcbaee88c.jpeg
+d  https://pd12m.s3.us-west-2.amazonaws.com/images/4a36526f-8f9b-51b7-ac4e-8bde95b5e00b.jpeg
+e  https://pd12m.s3.us-west-2.amazonaws.com/images/c810d8fe-e6af-5b08-b04b-6bcd9c77c823.jpeg
+f  https://pd12m.s3.us-west-2.amazonaws.com/images/dde7bf3d-9819-52fe-aa15-c0832024af3b.jpeg

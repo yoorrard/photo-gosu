@@ -4,14 +4,16 @@
 export const PARAMS = [
   'strength', 'exposure', 'contrast', 'highlights', 'shadows', 'warmth', 'tint', 'saturation', 'clarity',
   'sharpen', 'denoise', 'subject', 'vignette', 'blur', 'focusX', 'focusY', 'look', 'lookAmount', 'grain',
-  'angle', 'cropX0', 'cropY0', 'cropX1', 'cropY1', 'upright',
+  'angle', 'cropX0', 'cropY0', 'cropX1', 'cropY1', 'upright', 'glow',
 ];
 export const NEUTRAL = {
   strength: 1, exposure: 0, contrast: 0, highlights: 0, shadows: 0, warmth: 0, tint: 0, saturation: 0, clarity: 0,
   sharpen: 0, denoise: 0, subject: 0, vignette: 0, blur: 0, focusX: -1, focusY: -1, look: 0, lookAmount: 0, grain: 0,
-  angle: 0, cropX0: 0, cropY0: 0, cropX1: 1, cropY1: 1, upright: 0,
+  angle: 0, cropX0: 0, cropY0: 0, cropX1: 1, cropY1: 1, upright: 0, glow: 0,
 };
-export const LOOKS = ['signature', 'natural', 'airy', 'film', 'cinema', 'golden', 'vivid', 'silver', 'noir'];
+export const LOOKS = ['signature', 'natural', 'airy', 'film', 'cinema', 'golden', 'vivid', 'silver', 'noir', 'calm', 'cool', 'dawn', 'vintage', 'pastel', 'forest', 'neon', 'sepia'];
+/** `look` number that follows another photo: pass its `measure()` numbers as `like` */
+export const LIKE = 32;
 const FACTS = ['width', 'height', 'noise', 'softness', 'tilt', 'tiltTrust', 'subjectTrust', 'focusX', 'focusY', 'clipped', 'mono', 'deep', 'lean', 'leanTrust'];
 const FORMAT = { rgba: 0, jpeg: 1, png: 2, png16: 3, original: 4 };
 const ERRORS = { 1: 'unsupported', 2: 'too-large', 3: 'corrupt', 4: 'color', 5: 'encode', 6: 'empty' };
@@ -32,13 +34,14 @@ export class Gosu {
     this.auto = null;
   }
 
-  static async create({ wasm, tone, basis, subject, frame }) {
+  static async create({ wasm, tone, basis, subject, frame, level }) {
     const module = wasm instanceof WebAssembly.Module ? wasm : await WebAssembly.compile(wasm);
     const g = new Gosu(module);
     if (tone) g.load(0, tone);
     if (basis) g.load(1, basis);
     if (subject) g.load(2, subject);
     if (frame) g.load(4, frame);
+    if (level) g.load(5, level);
     return g;
   }
 
@@ -84,6 +87,7 @@ export class Gosu {
    *  `map` is the 3 x 3 matrix from a place in the result (0..1) to the place in the photo (0..1) */
   render(params = {}, { edge = 0, format = 'rgba', quality = 95 } = {}) {
     const full = { ...NEUTRAL, ...params };
+    if (full.look === LIKE && this.#send(new Uint8Array(new Float32Array(full.like ?? []).buffer), (p, n) => this.x.g_style(p, n / 4))) throw new GosuError('style');
     const v = new Float32Array(PARAMS.map((k) => full[k]));
     const code = this.#send(new Uint8Array(v.buffer), (p) => this.x.g_render(p, v.length, edge, FORMAT[format], quality));
     if (code) throw new GosuError(ERRORS[code] ?? 'unknown');
@@ -91,15 +95,35 @@ export class Gosu {
     return { width: this.x.g_out_w(), height: this.x.g_out_h(), data, map: [...new Float32Array(this.x.memory.buffer, this.x.g_map(), 9)] };
   }
 
+  /** The manner of a picture (tone scale, toning, colour strength) as a short list of numbers. The picture cannot be rebuilt from it. */
+  measure(rgba, w, h) {
+    const p = this.#send(rgba, (p, n) => this.x.g_measure(p, n, w, h));
+    if (!p) throw new GosuError('empty');
+    return [...new Float32Array(this.x.memory.buffer, p, this.x.g_style_size())].map((v) => Math.round(v * 1e4) / 1e4);
+  }
+
   /** Suggested crop for the photo as turned by `params`; `ratio` is width / height, 0 keeps its shape.
-   *  @returns {{cropX0:number,cropY0:number,cropX1:number,cropY1:number,gain:number}|null} */
+   *  @returns {{cropX0:number,cropY0:number,cropX1:number,cropY1:number,gain:number,mark:number}|null} */
   compose(params = {}, ratio = 0) {
     const full = { ...NEUTRAL, ...params }, v = new Float32Array(PARAMS.map((k) => full[k]));
     if (!this.facts) throw new GosuError('empty');
     const p = this.#send(new Uint8Array(v.buffer), (p) => this.x.g_compose(p, v.length, ratio));
     if (!p) return null;
-    const [cropX0, cropY0, cropX1, cropY1, gain] = new Float32Array(this.x.memory.buffer, p, 5);
-    return { cropX0, cropY0, cropX1, cropY1, gain };
+    const [cropX0, cropY0, cropX1, cropY1, gain, mark] = new Float32Array(this.x.memory.buffer, p, 6);
+    return { cropX0, cropY0, cropX1, cropY1, gain, mark };
+  }
+
+  /** Up to `n` clearly different frames for the photo, best first. */
+  frames(params = {}, n = 3) {
+    const area = (a) => Math.max(0, a.cropX1 - a.cropX0) * Math.max(0, a.cropY1 - a.cropY0);
+    const same = (a, b) => {
+      const both = area({ cropX0: Math.max(a.cropX0, b.cropX0), cropY0: Math.max(a.cropY0, b.cropY0), cropX1: Math.min(a.cropX1, b.cropX1), cropY1: Math.min(a.cropY1, b.cropY1) });
+      return both / (area(a) + area(b) - both) > 0.82;
+    };
+    const wide = this.facts?.width >= this.facts?.height, picked = [];
+    const all = [0, 0.8, 1, 1.5, wide ? 16 / 9 : 9 / 16].map((r) => this.compose(params, r)).filter(Boolean).sort((a, b) => b.mark - a.mark);
+    for (const f of all) if (picked.length < n && area(f) < 0.94 && f.mark > all[0].mark - 2.2 && !picked.some((p) => same(p, f))) picked.push(f);
+    return picked;
   }
 
   /** Overwrites and releases the photo. */

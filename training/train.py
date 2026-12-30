@@ -17,7 +17,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from degrade import degrade
-from factors import card, factors
+from factors import card, factors, traits
 from model import Darkroom, luma, oklab
 
 ap = argparse.ArgumentParser()
@@ -77,7 +77,7 @@ def loss_fn(y, t, aux):
 
 
 # the point loss already covers most factors; these make up for what an average over all pixels hides
-WEIGHT = dict(neutrals=1.0, excess=4.0, highlights=2.0, shadows=2.0, skin=0.15, sky=0.08, leaves=0.05, contrast=0.3, exposure=0.1)
+WEIGHT = dict(neutrals=1.0, character=0.03, excess=2.5, highlights=2.0, shadows=2.0, skin=0.15, sky=0.08, leaves=0.05, contrast=0.3, exposure=0.1)
 
 
 class Critic(nn.Module):
@@ -138,6 +138,8 @@ for s in range(steps):
     if z.factors:
         f = factors(y, t)
         loss = loss + z.factors * sum(w * f[k].mean() for k, w in WEIGHT.items())
+        # an average error is smallest when every photo is pulled towards the middle; keep the results as different as the photos are
+        loss = loss + z.factors * 0.04 * (traits(y).std(0) - traits(t).std(0)).abs().mean()
     if z.stage2:
         q = batch(snap, z.batch)
         fake, fa = net(q)

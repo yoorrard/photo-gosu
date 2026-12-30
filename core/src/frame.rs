@@ -59,8 +59,8 @@ impl Scene<'_> {
 }
 
 /// Best frame for the photo as turned by `p`. `ratio` is width / height, 0 keeps the photo's shape.
-/// Returns the crop and how much better than the widest frame it is judged to be.
-pub fn compose(s: &Session, m: &Models, p: &P, ratio: f32) -> Option<(Rect, f32)> {
+/// Returns the crop, how much better than the widest frame it is judged to be, and a mark that compares frames of any shape.
+pub fn compose(s: &Session, m: &Models, p: &P, ratio: f32) -> Option<(Rect, f32, f32)> {
     let net = m.frame.as_ref()?;
     let (pw, ph) = (s.proxy.w, s.proxy.h);
     let whole = P { crop: [0.0, 0.0, 1.0, 1.0], ..*p };
@@ -117,5 +117,6 @@ pub fn compose(s: &Session, m: &Models, p: &P, ratio: f32) -> Option<(Rect, f32)
     }
     let base = seen.iter().filter(|t| t.0[0] == 1.0).map(|t| t.1).fold(f32::MIN, f32::max);
     let (b, v) = top(&seen);
-    Some((rect(b[0], b[1], b[2]), v - base.max(-99.0)))
+    let best = rect(b[0], b[1], b[2]);
+    Some((best, v - base.max(-99.0), v + scene.cost(best, widest) - scene.cost(best, 1.0)))
 }

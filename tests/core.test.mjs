@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { Gosu, load, NEUTRAL, PARAMS } from '../cli/node.mjs';
+import { Gosu, LIKE, load, LOOKS, NEUTRAL, PARAMS } from '../cli/node.mjs';
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
 const fixture = (n) => readFileSync(join(HERE, 'fixtures', n));
@@ -106,6 +106,19 @@ test('size, crop, straighten and lens settings', () => {
   for (const k of PARAMS) for (const v of [NaN, -1e9, 1e9, Infinity]) assert.ok(shot({ ...g.auto, [k]: v }, { edge: 40 }).width >= 1, k);
 });
 
+test('soft glow spreads light but leaves blacks black, and every look can be told apart', () => {
+  // a lamp in a dark room
+  const w = 480, h = 360, px = new Uint8Array(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) px.set(Math.hypot(x - 240, y - 180) < 24 ? [255, 250, 235, 255] : [26, 26, 28, 255], (y * w + x) * 4);
+  g.openPixels(px, w, h);
+  const at = (o, x) => pixel(shot({ ...NEUTRAL, strength: 0, ...o }), x, 180)[1];
+  assert.ok(at({ glow: 1 }, 268) > at({}, 268) + 20, 'light reaches the surroundings');
+  assert.ok(at({ glow: 1 }, 470) <= at({}, 470) + 2, 'the far corner stays dark');
+  g.open(fixture('plain.png'));
+  const looks = LOOKS.map((_, look) => shot({ ...g.auto, look }).data);
+  for (let a = 0; a < looks.length; a++) for (let b = 0; b < a; b++) assert.ok(looks[a].some((v, i) => Math.abs(v - looks[b][i]) > 6), `${LOOKS[a]} and ${LOOKS[b]}`);
+});
+
 test('the same photo and settings always give the same file', () => {
   const once = () => (full.open(fixture('plain.png')), full.render({ ...full.auto, look: 3 }, { format: 'jpeg' }).data);
   assert.deepEqual(once(), once());
@@ -189,6 +202,30 @@ test('a crop is cleaned and sharpened exactly like the same part of the whole ph
   };
   const p = { ...NEUTRAL, denoise: 1 }, whole = spread(shot(p), 200, 150, 120), part = spread(shot({ ...p, cropX0: 0.25, cropY0: 0.25, cropX1: 0.6, cropY1: 0.6 }), 40, 30, 120);
   assert.ok(whole < 8 && Math.abs(whole - part) < 0.6, `whole ${whole.toFixed(2)}, crop ${part.toFixed(2)}`);
+});
+
+test('a photo can follow the light and colour of another one', () => {
+  const W = 96, H = 64, make = (f) => { const px = new Uint8Array(W * H * 4).fill(255); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) px.set(f(x / W, y / H), (y * W + x) * 4); return px; };
+  const plain = make((x, y) => [40 + 150 * x, 40 + 150 * x, 40 + 150 * x + 40 * (y > 0.5)]), warm = make((x) => [110 + 140 * x, 90 + 125 * x, 70 + 90 * x]);
+  const like = g.measure(warm, W, H);
+  assert.ok(like.length < 60 && like.every(Number.isFinite), 'a few numbers, never the picture');
+  g.openPixels(plain, W, H);
+  const mean = (d) => [0, 1, 2].map((c) => d.filter((_, i) => i % 4 === c).reduce((a, b) => a + b) / (W * H));
+  const a = mean(shot({ ...NEUTRAL, strength: 0, lookAmount: 0 }).data), b = mean(shot({ ...NEUTRAL, strength: 0, look: LIKE, lookAmount: 1, like }).data);
+  assert.ok(b[0] - b[2] > a[0] - a[2] + 4, `warmer: ${a} to ${b}`);
+  assert.ok(b[1] > a[1] + 4, `brighter: ${a} to ${b}`);
+  assert.throws(() => shot({ ...NEUTRAL, look: LIKE, like: [1, 2, 3] }), { code: 'style' });
+  assert.throws(() => shot({ ...NEUTRAL, look: LIKE }), { code: 'style' });
+  assert.throws(() => shot({ ...NEUTRAL, look: LIKE, like: like.map((v, i) => (i ? 1e9 : v)) }), { code: 'style' });
+});
+
+test('offered frames differ from each other and keep the photo inside', () => {
+  const W = 480, H = 320, px = new Uint8Array(W * H * 4).fill(255);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) px.set(Math.hypot(x - 90, y - 230) < 40 ? [220, 60, 40] : [170 - y / 6, 180 - y / 6, 190 - y / 6], (y * W + x) * 4);
+  full.openPixels(px, W, H);
+  const list = full.frames(full.auto);
+  assert.ok(list.length <= 3);
+  for (const f of list) assert.ok(f.cropX0 >= 0 && f.cropY0 >= 0 && f.cropX1 <= 1.0001 && f.cropY1 <= 1.0001 && f.cropX0 * W < 50 && f.cropY1 * H > 270, JSON.stringify(f));
 });
 
 test('command line writes new files and never overwrites', () => {

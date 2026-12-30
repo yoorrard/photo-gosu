@@ -95,7 +95,7 @@ const editing = (tag) => async (page) => {
   await developed(page);
   await page.waitForTimeout(1600);
   await shot(page, `${tag}-look`);
-  const [a, b] = await change(page, () => page.locator('#looks button').nth(7).click());
+  const [a, b] = await change(page, () => page.locator('#looks button').nth(15).click());
   assert.ok(b.chroma < 2 && a.chroma > 4, 'silver look removes colour');
   await change(page, () => page.click('#undo'));
   await page.click('#t-light');
@@ -163,7 +163,7 @@ await Promise.all([
     await developed(page);
     await page.waitForTimeout(800);
     await page.locator('#looks button').nth(3).click();
-    await page.getByText('모든 사진에 같은 느낌 적용').click();
+    await page.getByText('모든 사진에 적용').click();
     await page.locator('#film div').nth(1).locator('button').first().click();
     await page.waitForTimeout(300);
     await developed(page);
@@ -179,7 +179,7 @@ await Promise.all([
     await page.click('#leave');
     assert.equal(await page.locator('#start').isVisible(), true);
     await page.click('.lang');
-    assert.equal(await page.locator('h1').textContent(), 'Careless shots are fine');
+    assert.equal(await page.locator('h1').textContent(), 'Pick a photo. Done.');
   }),
   visit('broken files are explained', desk, async (page) => {
     await page.setInputFiles('#file', { name: 'x.jpg', mimeType: 'image/jpeg', buffer: Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.alloc(4000, 7)]) });

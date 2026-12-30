@@ -2,7 +2,7 @@
 import { readFile } from 'node:fs/promises';
 import { Gosu } from '../web/core/engine.js';
 
-export { Gosu, GosuError, LOOKS, NEUTRAL, PARAMS } from '../web/core/engine.js';
+export { Gosu, GosuError, LIKE, LOOKS, NEUTRAL, PARAMS } from '../web/core/engine.js';
 
 const file = (name) => readFile(new URL(`../web/core/${name}`, import.meta.url));
 

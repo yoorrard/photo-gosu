@@ -5,8 +5,8 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'">
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#9c1b10">
-<meta name="description" content="아무렇게나 찍은 사진을 전문가의 눈으로 보정합니다. 설치도 가입도 없고, 사진은 기기 밖으로 나가지 않습니다.">
+<meta name="theme-color" content="#181818">
+<meta name="description" content="사진만 고르면 밝기, 색, 수평을 자동으로 보정합니다. 사진은 기기 안에서만 처리됩니다.">
 <title>포토 고수</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
@@ -17,57 +17,58 @@
 <body>
 
 <input id="file" type="file" accept="image/*,.heic,.heif,.avif" multiple hidden>
+<input id="ref" type="file" accept="image/*,.heic,.heif,.avif" hidden>
 
 <main id="start">
   <section class="hero">
     <header>
-      <a class="brand" href="./" data-t="brand">포토 고수</a>
+      <a class="brand" href="./"><img src="icons/icon.svg" alt="" width="36" height="36"><span data-t="brand">포토 고수</span></a>
       <button class="lang" type="button" lang="en">English</button>
     </header>
     <div class="pitch">
-      <h1 data-t="title">대충 찍어도 괜찮습니다</h1>
-      <p data-t="lead">사진을 올리면 노출, 색, 빛, 선명도를 사진마다 따로 읽고 현상합니다. 모든 처리는 지금 쓰는 기기 안에서 끝납니다.</p>
+      <h1 data-t="title">사진만 고르면 보정 끝</h1>
+      <p data-t="lead">밝기, 색, 수평을 사진에 맞게 자동으로 보정합니다.</p>
       <div class="go">
-        <button class="pick main" type="button" data-t="pick">사진 고르기</button>
-        <button class="sample" type="button" data-t="sample">예시 사진으로 해 보기</button>
+        <button class="pick main" type="button" data-t="pick">사진 선택</button>
+        <button class="sample" type="button" data-t="sample">예시 사진</button>
       </div>
-      <p class="hint" data-t="hint">끌어다 놓거나 붙여 넣어도 됩니다. JPG, PNG, HEIC, WebP, AVIF</p>
+      <p class="hint" data-t="hint">JPG, PNG, HEIC, WebP, AVIF</p>
     </div>
     <figure class="print split" data-src="hero"></figure>
   </section>
 
   <section class="wall">
-    <h2 data-t="wallTitle">손대지 않은 자동 결과입니다</h2>
-    <p data-t="wallLead">가운데 선을 좌우로 끌어 원본과 비교해 보세요. 모두 학습에 쓰지 않은 공개 사진입니다.</p>
+    <h2 data-t="wallTitle">자동 보정 결과</h2>
+    <p data-t="wallLead">선을 움직여 원본과 비교해 보세요.</p>
     <div class="prints" id="prints"></div>
   </section>
 
   <section class="trust">
     <div>
-      <h2 data-t="trustTitle">사진은 어디에도 보내지 않습니다</h2>
-      <p data-t="trustLead">서버도, 회원 가입도, 방문 기록 수집도 없습니다. 위치, 촬영 시각, 기기 정보는 저장할 때 모두 지웁니다.</p>
+      <h2 data-t="trustTitle">사진은 기기 안에서만 처리됩니다</h2>
+      <p data-t="trustLead">서버, 회원 가입, 방문 기록 수집이 없습니다. 저장할 때 위치와 촬영 정보를 삭제합니다.</p>
     </div>
     <ol>
-      <li data-t="trust1">이 페이지를 한 번 연 뒤 비행기 모드를 켭니다.</li>
-      <li data-t="trust2">사진을 올려 보정하고 저장합니다. 그대로 작동합니다.</li>
-      <li data-t="trust3">사진을 보내는 곳이 없다는 가장 쉬운 증거입니다.</li>
+      <li data-t="trust1">이 페이지를 연 뒤 비행기 모드를 켜세요.</li>
+      <li data-t="trust2">사진을 보정하고 저장해 보세요.</li>
+      <li data-t="trust3">사진을 전송하지 않으므로 그대로 작동합니다.</li>
     </ol>
   </section>
 
   <footer>
     <button class="install" type="button" data-t="install" hidden>앱으로 설치</button>
-    <a href="https://github.com/yoorrard/photo-gosu" rel="noopener noreferrer" data-t="source">소스 코드 (MIT)</a>
-    <a class="offline" href="photo-gosu.html" download data-t="single">인터넷 없는 컴퓨터용 파일 하나로 받기</a>
-    <a href="licenses.txt" data-t="licences">쓰인 모델과 라이선스</a>
+    <a href="https://github.com/yoorrard/photo-gosu" rel="noopener noreferrer" data-t="source">소스 코드</a>
+    <a class="offline" href="photo-gosu.html" download data-t="single">파일 하나로 받기</a>
+    <a href="licenses.txt" data-t="licences">라이선스</a>
   </footer>
 </main>
 
 <main id="desk" hidden>
   <header>
-    <button id="leave" type="button" data-t="leave">처음으로</button>
+    <button id="leave" type="button" data-t="leave">처음</button>
     <div class="tools">
-      <button id="undo" type="button" data-l="undo" aria-label="되돌리기"><svg viewBox="0 0 24 24"><path d="M9 6 4 11l5 5M4.500 11H14a5 5 0 0 1 0 10h-2"/></svg></button>
-      <button id="redo" type="button" data-l="redo" aria-label="다시 하기"><svg viewBox="0 0 24 24"><path d="m15 6 5 5-5 5m4.500-5H10a5 5 0 0 0 0 10h2"/></svg></button>
+      <button id="undo" type="button" data-l="undo" aria-label="실행 취소"><svg viewBox="0 0 24 24"><path d="M9 6 4 11l5 5M4.500 11H14a5 5 0 0 1 0 10h-2"/></svg></button>
+      <button id="redo" type="button" data-l="redo" aria-label="다시 실행"><svg viewBox="0 0 24 24"><path d="m15 6 5 5-5 5m4.500-5H10a5 5 0 0 0 0 10h2"/></svg></button>
       <button id="compare" type="button" aria-pressed="false" data-l="compare" aria-label="원본과 비교"><svg viewBox="0 0 24 24"><path d="M12 3v18M10 6H4v12h6M14 6h6v12h-6"/></svg></button>
       <button id="zoom" type="button" aria-pressed="false" data-l="zoom" aria-label="크게 보기"><svg viewBox="0 0 24 24"><circle cx="10.500" cy="10.500" r="6.500"/><path d="m15.500 15.500 5 5M10.500 7.500v6M7.500 10.500h6"/></svg></button>
     </div>
@@ -97,20 +98,20 @@
 <dialog id="save" aria-labelledby="saveTitle">
   <form method="dialog">
     <h2 id="saveTitle" data-t="save">저장</h2>
-    <fieldset id="scope" hidden><legend data-t="scope">저장할 사진</legend></fieldset>
-    <fieldset id="format"><legend data-t="format">파일 형식</legend></fieldset>
+    <fieldset id="scope" hidden><legend data-t="scope">사진</legend></fieldset>
+    <fieldset id="format"><legend data-t="format">형식</legend></fieldset>
     <fieldset id="size"><legend data-t="size">크기</legend></fieldset>
     <p id="made" role="status"></p>
     <progress id="making" max="1" hidden></progress>
     <menu>
       <button value="close" data-t="close">닫기</button>
       <button id="share" type="button" data-t="share" hidden>공유</button>
-      <button id="down" class="main" type="button" data-t="download">내려받기</button>
+      <button id="down" class="main" type="button" data-t="download">저장</button>
     </menu>
   </form>
 </dialog>
 
-<div id="drop" hidden><b data-t="dropHere">여기에 놓으세요</b></div>
+<div id="drop" hidden><b data-t="dropHere">사진 놓기</b></div>
 <noscript>이 앱은 JavaScript로 기기 안에서 사진을 처리합니다. JavaScript를 켜 주세요.</noscript>
 </body>
 </html>

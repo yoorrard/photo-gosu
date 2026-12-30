@@ -20,10 +20,11 @@ from wasmtime import Config, Engine, Instance, Module, Store
 CORE = Path(__file__).resolve().parent.parent / "web" / "core"
 PARAMS = (
     "strength exposure contrast highlights shadows warmth tint saturation clarity sharpen denoise subject vignette blur "
-    "focusX focusY look lookAmount grain angle cropX0 cropY0 cropX1 cropY1 upright"
+    "focusX focusY look lookAmount grain angle cropX0 cropY0 cropX1 cropY1 upright glow"
 ).split()
 NEUTRAL = {**dict.fromkeys(PARAMS, 0.0), "strength": 1.0, "focusX": -1.0, "focusY": -1.0, "cropX1": 1.0, "cropY1": 1.0}
-LOOKS = "signature natural airy film cinema golden vivid silver noir".split()
+LOOKS = "signature natural airy film cinema golden vivid silver noir calm cool dawn vintage pastel forest neon sepia".split()
+LIKE = 32  # the `look` that follows another photo: give the numbers from measure() as `like`
 FACTS = "width height noise softness tilt tiltTrust subjectTrust focusX focusY clipped mono deep lean leanTrust".split()
 FORMATS = {"rgba": 0, "jpeg": 1, "png": 2, "png16": 3, "original": 4}
 ERRORS = {1: "unsupported", 2: "too-large", 3: "corrupt", 4: "color", 5: "encode", 6: "empty"}
@@ -79,11 +80,25 @@ class Gosu:
     def render(self, params=None, edge=0, format="jpeg", quality=95):
         """File bytes, or RGBA pixels for 'rgba' and 'original'. The size is in `size` afterwards."""
         full = {**NEUTRAL, **(params or {})}
+        if full["look"] == LIKE:
+            like = full.get("like", ())
+            if self._send(struct.pack(f"<{len(like)}f", *like), lambda p, _: self._call("g_style", p, len(like))):
+                raise GosuError("style")
         data = struct.pack(f"<{len(PARAMS)}f", *(full[k] for k in PARAMS))
         self._check(self._send(data, lambda p, _: self._call("g_render", p, len(PARAMS), edge, FORMATS[format], quality)))
         self.size = self._call("g_out_w"), self._call("g_out_h")
         at = self._call("g_out")
         return bytes(self._m.read(self._s, at, at + self._call("g_out_len")))
+
+    def measure(self, data):
+        """Light and colour of another photo, as a short list of numbers. Replaces the open photo."""
+        self.open(data)
+        px = self.render(NEUTRAL, 256, "original")
+        at = self._send(px, lambda p, n: self._call("g_measure", p, n, *self.size))
+        n = self._call("g_style_size")
+        like = [round(v, 4) for v in struct.unpack(f"<{n}f", self._m.read(self._s, at, at + 4 * n))]
+        self.close()
+        return like
 
     def compose(self, params=None, ratio=0.0):
         """Suggested crop, ready to merge into the settings. ratio is width / height, 0 keeps the photo's shape."""
@@ -103,12 +118,17 @@ def main():
     a = argparse.ArgumentParser(description="Develop one photo on this computer.")
     a.add_argument("photo")
     a.add_argument("result", help=".jpg or .png, must not exist yet")
-    a.add_argument("--look", choices=LOOKS)
+    look = a.add_mutually_exclusive_group()
+    look.add_argument("--look", choices=LOOKS)
+    look.add_argument("--like", metavar="PHOTO", help="follow the light and colour of this photo")
     a.add_argument("--size", type=int, default=0)
     z = a.parse_args()
     g = Gosu()
+    like = g.measure(Path(z.like).read_bytes()) if z.like else None
     g.open(Path(z.photo).read_bytes())
     p = dict(g.auto)
+    if like:
+        p.update(look=LIKE, like=like)
     if z.look:
         p["look"] = LOOKS.index(z.look)
     data = g.render(p, z.size, "png" if z.result.lower().endswith(".png") else "jpeg")

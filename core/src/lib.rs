@@ -10,6 +10,7 @@ pub mod frame;
 pub mod io;
 pub mod lens;
 pub mod nn;
+pub mod style;
 
 use engine::{Models, Session};
 use std::cell::RefCell;
@@ -38,9 +39,10 @@ pub struct P {
     pub angle: f32,
     pub crop: [f32; 4],
     pub upright: f32,
+    pub glow: f32,
 }
 
-pub const PARAMS: usize = 25;
+pub const PARAMS: usize = 26;
 
 impl P {
     pub fn read(v: &[f32]) -> P {
@@ -70,6 +72,7 @@ impl P {
             angle: g(19, -15.0, 15.0, 0.0),
             crop: [g(20, 0.0, 1.0, 0.0), g(21, 0.0, 1.0, 0.0), g(22, 0.0, 1.0, 1.0), g(23, 0.0, 1.0, 1.0)],
             upright: g(24, -20.0, 20.0, 0.0),
+            glow: g(25, 0.0, 1.0, 0.0),
         }
     }
     pub fn write(&self) -> [f32; PARAMS] {
@@ -77,7 +80,7 @@ impl P {
             self.strength, self.exposure, self.contrast, self.highlights, self.shadows, self.warmth, self.tint,
             self.saturation, self.clarity, self.sharpen, self.denoise, self.subject, self.vignette, self.blur,
             self.focus[0], self.focus[1], self.look, self.look_amount, self.grain, self.angle, self.crop[0],
-            self.crop[1], self.crop[2], self.crop[3], self.upright,
+            self.crop[1], self.crop[2], self.crop[3], self.upright, self.glow,
         ]
     }
 }
@@ -162,7 +165,8 @@ struct State {
     dims: (usize, usize),
     info: Vec<f32>,
     map: [f32; 9],
-    frame: [f32; 5],
+    frame: [f32; 6],
+    style: Vec<f32>,
 }
 
 thread_local! {
@@ -212,6 +216,7 @@ pub unsafe extern "C" fn g_model(kind: u32, p: *const u8, n: usize, w: usize, h:
             }
             2 => s.models.subject = nn::Model::parse(b),
             4 => s.models.frame = nn::Model::parse(b),
+            5 => s.models.level = nn::Model::parse(b),
             3 => {
                 if let Some(m) = nn::Model::parse(b) {
                     s.models.depth.push((w, h, m));
@@ -225,6 +230,7 @@ pub unsafe extern "C" fn g_model(kind: u32, p: *const u8, n: usize, w: usize, h:
             0 => s.models.tone.is_none() as i32,
             2 => s.models.subject.is_none() as i32,
             4 => s.models.frame.is_none() as i32,
+            5 => s.models.level.is_none() as i32,
             _ => 0,
         }
     })
@@ -236,6 +242,7 @@ fn start(r: Result<io::Image, io::Error>) -> i32 {
             s.session = None;
             let mut ses = Session::open(im, &s.models);
             let set = auto(&mut ses);
+            ses.set = set.write();
             let (fx, fy) = ses.focus();
             s.info = vec![
                 ses.src.w as f32, ses.src.h as f32, ses.noise, ses.soft, ses.angle, ses.angle_trust, ses.subject_trust,
@@ -279,6 +286,38 @@ pub extern "C" fn g_depth() -> i32 {
             Some(q) => !q.find_depth(models) as i32,
             None => io::Error::Empty as i32,
         }
+    })
+}
+
+/// Measures the manner of a picture given as RGBA: `style::SIZE` numbers.
+/// # Safety
+/// See `view`.
+#[no_mangle]
+pub unsafe extern "C" fn g_measure(p: *const u8, n: usize, w: usize, h: usize) -> *const f32 {
+    let b = view(p, n);
+    if w == 0 || h == 0 || w.checked_mul(h).and_then(|v| v.checked_mul(4)) != Some(n) {
+        return std::ptr::null();
+    }
+    let px: Vec<[f32; 3]> = b.chunks_exact(4).map(|c| [c[0], c[1], c[2]].map(|v| v as f32 / 255.0)).collect();
+    with(|s| {
+        s.style = style::measure(&px, w, h).to_vec();
+        s.style.as_ptr()
+    })
+}
+#[no_mangle]
+pub extern "C" fn g_style_size() -> usize {
+    style::SIZE
+}
+
+/// The manner that look 32 follows from now on. 1 when the numbers are not usable.
+/// # Safety
+/// See `view`; `p` holds `n` f32 values.
+#[no_mangle]
+pub unsafe extern "C" fn g_style(p: *const u8, n: usize) -> i32 {
+    let v: Vec<f32> = view(p, n * 4).chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+    with(|s| match &mut s.session {
+        Some(q) => !q.follow(&v) as i32,
+        None => io::Error::Empty as i32,
     })
 }
 
@@ -337,7 +376,8 @@ pub extern "C" fn g_out_w() -> usize {
     with(|s| s.dims.0)
 }
 /// Suggested crop for the photo as turned by the settings. `ratio` is width / height, 0 keeps the photo's shape.
-/// Returns x0 y0 x1 y1 and how much better it is judged than the widest frame, or null without the judge.
+/// Returns x0 y0 x1 y1, how much better it is judged than the widest frame and a mark that compares frames of any
+/// shape, or null without the judge.
 /// # Safety
 /// See `view`; `p` holds `n` f32 values.
 #[no_mangle]
@@ -346,8 +386,8 @@ pub unsafe extern "C" fn g_compose(p: *const f32, n: usize, ratio: f32) -> *cons
     let ratio = if ratio.is_finite() && ratio > 0.0 { ratio.clamp(0.2, 5.0) } else { 0.0 };
     with(|s| {
         let State { models, session, .. } = s;
-        let Some((c, gain)) = session.as_ref().and_then(|q| frame::compose(q, models, &P::read(&v), ratio)) else { return std::ptr::null() };
-        s.frame = [c[0], c[1], c[2], c[3], gain];
+        let Some((c, gain, mark)) = session.as_ref().and_then(|q| frame::compose(q, models, &P::read(&v), ratio)) else { return std::ptr::null() };
+        s.frame = [c[0], c[1], c[2], c[3], gain, mark];
         s.frame.as_ptr()
     })
 }

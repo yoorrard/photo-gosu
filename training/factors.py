@@ -11,7 +11,9 @@ import torch
 import torch.nn.functional as F
 from model import oklab
 
-NAMES = ("exposure", "contrast", "highlights", "shadows", "neutrals", "skin", "sky", "leaves", "excess", "area")
+NAMES = ("exposure", "contrast", "highlights", "shadows", "neutrals", "skin", "sky", "leaves", "character", "excess", "area")
+
+SPREAD = torch.tensor([0.0972, 0.0438, 0.0781, 0.0783, 0.0226, 0.0475, 0.388, 0.38, 0.0269, 0.0171, 0.0171])
 
 
 def ramp(x, lo, hi):
@@ -22,6 +24,21 @@ def ramp(x, lo, hi):
 def band(h, mid, half):
     d = ((h - mid + 180) % 360 - 180).abs()
     return 1 - ramp(d, half * 0.35, half)
+
+
+def traits(v):
+    """Eleven numbers that say what kind of photo this is, each in units of how much finished photos differ. [B,11]"""
+    k = oklab(v)
+    l, a, b = k[:, 0].flatten(1), k[:, 1].flatten(1), k[:, 2].flatten(1)
+    c = (a * a + b * b).clamp_min(1e-8).sqrt()
+    fine = (k[:, :1] - F.avg_pool2d(k[:, :1], 9, 1, 4, count_include_pad=False)).flatten(1)
+    q = torch.quantile(l, torch.tensor([0.02, 0.98]), 1)
+    hue = ((a - a.mean(1, True)) ** 2 + (b - b.mean(1, True)) ** 2).mean(1).clamp_min(1e-8).sqrt()
+    out = [
+        l.mean(1), l.std(1), q[0], q[1], fine.std(1), F.avg_pool2d(k[:, :1], 24).flatten(1).std(1),
+        (c.mean(1) + 0.01).log(), (torch.quantile(c, 0.95, 1) + 0.01).log(), b.mean(1), a.mean(1), hue,
+    ]
+    return torch.stack(out, 1) / SPREAD
 
 
 def factors(y, t):
@@ -50,6 +67,8 @@ def factors(y, t):
         "skin": part(all_ + off, skin),
         "sky": part(all_ + off, sky),
         "leaves": part(all_ + off, leaf),
+        # what kind of photo it is: dark ones stay dark, calm ones calm, colourful ones come alive
+        "character": (traits(y) - traits(t)).abs().mean(1),
         "excess": m(F.relu((a[:, 1:] ** 2).sum(1).clamp_min(1e-8).sqrt() - c - 0.01)),
         "area": F.avg_pool2d(d[:, :1], 24).abs().mean((1, 2, 3)),
     }

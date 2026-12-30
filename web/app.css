@@ -1,15 +1,15 @@
-/* The start page is lit by a darkroom safelight. The desk is neutral grey, like a print viewing booth,
+/* The start page is near black so that the photos and the logo carry the colour. The desk is neutral grey, like a print viewing booth,
    so that the interface never tints how the photo is judged. */
 @font-face { font-family: "Gosu Sans"; src: url(fonts/gosu-sans.woff2) format("woff2"); font-weight: 45 920; font-display: swap; }
 :root {
-  --red: #9c1b10; --deep: #74110a; --white: #fff; --ink: #1a1a1a;
+  --base: #181818; --deep: #101010; --mark: #fb5923; --white: #fff; --ink: #1a1a1a;
   --wall: #3b3b3b; --side: #262626; --lift: #383838; --line: #4a4a4a; --soft: #bdbdbd;
   color-scheme: dark;
 }
 * { box-sizing: border-box; min-width: 0; }
 [hidden] { display: none !important; }
 html { height: 100%; -webkit-text-size-adjust: 100%; }
-body { margin: 0; min-height: 100%; font: 16px/1.6 "Gosu Sans", Pretendard, "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", system-ui, sans-serif; background: var(--red); color: var(--white); word-break: keep-all; overflow-wrap: break-word; }
+body { margin: 0; min-height: 100%; font: 16px/1.6 "Gosu Sans", Pretendard, "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", system-ui, sans-serif; background: var(--base); color: var(--white); word-break: keep-all; overflow-wrap: break-word; }
 [data-view=desk] body { background: var(--side); overflow: hidden; }
 h1, h2, p, figure, ol, fieldset, menu { margin: 0; padding: 0; }
 button, input { font: inherit; color: inherit; }
@@ -24,17 +24,19 @@ a { color: inherit; text-underline-offset: 3px; }
 #start { --x: max(5vw, 20px); }
 .hero { display: grid; grid-template: auto 1fr / minmax(0, 5fr) minmax(0, 7fr); gap: 0 clamp(28px, 5vw, 80px); min-height: min(100svh, 860px); padding: 0 var(--x) clamp(32px, 6vh, 72px); }
 .hero header { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center; padding: max(14px, env(safe-area-inset-top)) 0 14px; }
-.brand { font-weight: 800; font-size: 19px; text-decoration: none; letter-spacing: -.02em; }
+.brand { display: flex; align-items: center; gap: 9px; font-weight: 800; font-size: 19px; text-decoration: none; letter-spacing: -.02em; }
 .lang { margin-right: -16px; }
 .pitch { position: relative; z-index: 1; align-self: center; display: grid; gap: 22px; justify-items: start; }
 h1 { font-size: clamp(38px, 5.2vw, 68px); line-height: 1.1; font-weight: 800; letter-spacing: -.045em; text-wrap: balance; }
 .pitch p { max-width: 30em; font-size: 17px; }
 .go { display: flex; flex-wrap: wrap; gap: 10px; }
 .go button { min-height: 56px; padding: 0 28px; font-size: 18px; }
+.go .main { background: var(--mark); color: #181818; }
+.go .main:hover { background: #ff6d3b; }
 .sample { box-shadow: inset 0 0 0 1.5px #ffffff8c; }
 .sample:hover { background: #ffffff1c; }
-.pitch .hint { font-size: 14px; color: #ffd9d3; }
-.print { position: relative; background: var(--white); padding: clamp(8px, 1.1vw, 16px); box-shadow: 0 2px 3px #0005, 0 24px 60px #4a0a0580; }
+.pitch .hint { font-size: 14px; color: #b9b9b9; }
+.print { position: relative; background: var(--white); padding: clamp(8px, 1.1vw, 16px); box-shadow: 0 2px 3px #0005, 0 24px 60px #0008; }
 .hero .print { align-self: center; justify-self: center; width: 100%; }
 .split { --cut: 50%; --pad: clamp(8px, 1.1vw, 16px); display: grid; overflow: hidden; }
 .split > * { grid-area: 1 / 1; }
@@ -54,7 +56,7 @@ h2 { font-size: clamp(26px, 3.2vw, 40px); line-height: 1.2; font-weight: 800; le
 .trust p { margin-top: 14px; max-width: 34em; }
 .trust ol { list-style: none; counter-reset: n; display: grid; align-content: center; }
 .trust li { counter-increment: n; display: grid; grid-template-columns: 44px 1fr; align-items: baseline; padding: 16px 0; border-top: 1px solid #ddd; font-size: 18px; font-weight: 600; }
-.trust li::before { content: counter(n); font-size: 26px; font-weight: 800; color: var(--red); }
+.trust li::before { content: counter(n); font-size: 26px; font-weight: 800; color: var(--base); }
 footer { display: flex; flex-wrap: wrap; gap: 4px 28px; align-items: center; padding: 24px var(--x) max(24px, env(safe-area-inset-bottom)); font-size: 15px; }
 footer a { padding: 10px 0; }
 .install { box-shadow: inset 0 0 0 1.5px #ffffff8c; }
@@ -125,6 +127,7 @@ progress:indeterminate::-moz-progress-bar { background: none; }
 .looks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .looks button { padding: 0; display: grid; gap: 5px; border-radius: 4px; color: var(--soft); font-size: 14px; }
 .looks canvas { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 4px; background: var(--lift); }
+.looks .plus canvas { background: linear-gradient(var(--soft), var(--soft)) 50% 50% / 22px 2px no-repeat, linear-gradient(var(--soft), var(--soft)) 50% 50% / 2px 22px no-repeat, var(--lift); }
 .looks [aria-pressed=true] { color: var(--white); font-weight: 700; }
 .looks [aria-pressed=true] canvas { outline: 2px solid var(--white); outline-offset: 2px; }
 .row { display: grid; grid-template-columns: 1fr auto; }
@@ -178,6 +181,6 @@ fieldset input:focus-visible + span { outline: 2px solid var(--white); outline-o
 #making { width: 100%; margin-top: -10px; }
 menu { display: flex; justify-content: flex-end; gap: 8px; }
 #share { box-shadow: inset 0 0 0 1.5px var(--line); }
-#drop { position: fixed; inset: 0; z-index: 9; display: grid; place-content: center; font-size: 28px; background: #9c1b10ee; outline: 3px dashed #fff; outline-offset: -20px; pointer-events: none; }
+#drop { position: fixed; inset: 0; z-index: 9; display: grid; place-content: center; font-size: 28px; background: #181818ee; outline: 3px dashed #fff; outline-offset: -20px; pointer-events: none; }
 noscript { position: fixed; inset: auto 0 0; padding: 20px; background: #000; }
 @media (prefers-reduced-motion: reduce) { progress:indeterminate { animation: none; } }
