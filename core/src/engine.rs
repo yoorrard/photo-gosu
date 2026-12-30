@@ -799,13 +799,21 @@ fn light(p: &P, s: &Session, subject: &[f32], y: &[f32], w: usize, h: usize) -> 
         fy += (sy / n / h as f32 - 0.5) * 0.8 * t;
         if strength > 0.0 {
             // a dark subject on a bright ground needs light, a bright one only a calmer ground
-            let lift = 0.16 + 0.55 * smooth(off - on, 0.02, 0.36);
+            let against = smooth(off - on, 0.02, 0.30);
+            let short = 2.4 * (0.50 / (on + 0.055)).log2();
+            let lift = 0.16 + against * (0.35 + 0.35 * short.clamp(0.0, 2.0));
             let lift = lift * (1.0 - smooth(on, 0.58, 0.80));
             let calm = 0.20 + 0.18 * smooth(off, 0.45, 0.8);
-            let wide = blur(subject, w, h, w.max(h) as f32 * 0.035);
+            // light follows the outline closely, the quiet around it fades in too slowly to be seen as a glow
+            let edge = w.max(h) as f32;
+            let near = blur(subject, w, h, edge * 0.008);
+            let far = blur(subject, w, h, edge * 0.12);
             for k in 0..w * h {
-                let q = 0.55 * subject[k] + 0.45 * wide[k];
-                ev[k] += strength * (lift * q - calm * (1.0 - wide[k]) * smooth(y[k], 0.05, 0.4));
+                let q = 0.8 * subject[k] + 0.2 * near[k];
+                let ground = (1.0 - q) * (1.0 - (1.2 * far[k]).min(1.0));
+                // paper white stays white
+                let tone = smooth(y[k], 0.05, 0.4) * (1.0 - smooth(y[k], 0.70, 0.90));
+                ev[k] += strength * (lift * q - calm * ground * tone);
             }
         }
     }
@@ -816,7 +824,9 @@ fn light(p: &P, s: &Session, subject: &[f32], y: &[f32], w: usize, h: usize) -> 
         for j in 0..h {
             for i in 0..w {
                 let r = (((i as f32 - cx) * d).powi(2) + ((j as f32 - cy) * d).powi(2)).sqrt();
-                ev[j * w + i] -= v * 1.15 * smooth(r, 0.35, 1.25);
+                let k = j * w + i;
+                let white = if v > 0.0 { 1.0 - 0.8 * smooth(y[k], 0.78, 0.96) } else { 1.0 };
+                ev[k] -= v * 1.15 * smooth(r, 0.35, 1.25) * white;
             }
         }
     }
@@ -924,6 +934,9 @@ fn develop(
             (i, (i + 1).min(GRID - 1), f - i as f32)
         })
         .collect();
+    // where the photo was blown out completely the paper shows, whatever the surroundings needed
+    let paper = l2s(exp2(p.exposure.min(0.0) + 0.9 * p.highlights.min(0.0)).min(1.0));
+    let hold = 0.95 * p.strength.min(1.0);
     let mut rows = vec![vec![0f32; mw]; 5];
     let mut col = vec![[0f32; BINS + 1]; GRID];
     let mut line = vec![[0f32; 4]; w]; // base, base2, ev
@@ -961,21 +974,24 @@ fn develop(
             let (g0, g1, gt) = gx[x];
             let c0 = col[g0][b0] + (col[g0][b0 + 1] - col[g0][b0]) * zt;
             let c1 = col[g1][b0] + (col[g1][b0 + 1] - col[g1][b0]) * zt;
-            let mut ev = (c0 + (c1 - c0) * gt) * p.strength + e;
-            // light may be added only until bright areas approach paper white
-            if ev > 0.0 && base > 0.4 {
-                let room = ((0.945 / base).log2() * 2.4).max(0.02);
+            // a moderate brightening is careful with highlights, what goes beyond it is taken literally
+            let careful = p.exposure.clamp(0.0, 0.6);
+            let mut ev = (c0 + (c1 - c0) * gt) * p.strength + e + careful;
+            // light may be added only until bright areas, or their strongest colour, approach paper white
+            let full = base + 0.8 * vv[x].max(u[x]).max(0.0);
+            if ev > 0.0 && full > 0.4 {
+                let room = ((0.945 / full).log2() * 2.4).max(0.02);
                 let q = ev / room;
                 ev /= (1.0 + q * q * q * q).sqrt().sqrt();
             }
-            ev += p.exposure;
+            ev += p.exposure - careful;
             ev += p.shadows * 1.1 * (1.0 - smooth(base, 0.12, 0.62)) * smooth(base, 0.0, 0.06).max(0.35);
             ev += p.highlights * 0.9 * smooth(base, 0.45, 0.92);
             line[x] = [base, base2, ev, 0.0];
         }
         for x in 0..w {
             let [base, base2, ev, _] = line[x];
-            let mut l0 = l[x];
+            let l0 = l[x];
             // medium-scale structure, the part of contrast the eye reads as depth
             let mid = base2 - base;
             let clar = p.clarity * 0.85 * mid * (1.0 - smooth(mid.abs(), 0.10, 0.30)) * smooth(l0, 0.03, 0.2) * (1.0 - smooth(l0, 0.88, 1.0));
@@ -986,7 +1002,6 @@ fn develop(
             let (cb, cr) = (u[x], vv[x]);
             let mut c = [cr + l0, l0 - (0.2126 * cr + 0.0722 * cb) / 0.7152, cb + l0];
             c = c.map(|v| (v * k).clamp(0.0, 1.0));
-            l0 = l1;
             if let Some(bg) = &m.bg {
                 c = bg.mix(c, x, y, w, h);
             }
@@ -1011,7 +1026,11 @@ fn develop(
                     KNEE + (1.0 - KNEE) * q * (1.0 + q / (m * m)) / (1.0 + q)
                 };
             }
-            let _ = l0;
+            let blown = c[0].min(c[1]).min(c[2]);
+            if blown > 0.92 {
+                let q = hold * smooth(blown, 0.92, 1.0);
+                o = o.map(|v| v + q * (paper - v).max(0.0));
+            }
             put(x, y, look_up(table, o[0], o[1], o[2]));
         }
     }

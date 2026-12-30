@@ -1,6 +1,6 @@
 // Offline support. Only this site's own files are cached; photos never pass through here
 // except when another app shares one to us, and then it stays in memory until the page takes it.
-const VERSION = 'a4922c9d1c01';
+const VERSION = '1e01be77c21c';
 const SHELL = ['./', 'app.css', 'app.js', 'i18n.js', 'zip.js', 'worker.js', 'manifest.webmanifest', 'licenses.txt', 'fonts/gosu-sans.woff2',
   'icons/icon.svg', 'icons/icon-192.png', 'core/engine.js', 'core/gosu.wasm', 'core/tone.gsu', 'core/basis.bin', 'core/subject.gsu', 'demo/hero-a.jpg', 'demo/hero-b.jpg'];
 // other sites can live on the same origin (github.io), so only our own caches are ever touched

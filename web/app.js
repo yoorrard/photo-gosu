@@ -714,9 +714,13 @@ $('down').onclick = async () => {
     for (const f of files) z.add(f.name, new Uint8Array(await f.arrayBuffer()));
     [blob, name] = [z.blob(), `photo-gosu-${id}.zip`];
   }
-  const a = h('a', { href: URL.createObjectURL(blob), download: name });
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  if (globalThis.GOSU_SAVE) { // an app that shows this page in its own window can take the file itself
+    if (!(await globalThis.GOSU_SAVE(blob, name))) return;
+  } else {
+    const a = h('a', { href: URL.createObjectURL(blob), download: name });
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  }
   $('made').textContent = t('saved');
 };
 $('share').onclick = () => navigator.share({ files: result.files }).then(() => $('save').close(), () => {});

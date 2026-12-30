@@ -83,20 +83,49 @@ impl P {
 pub fn auto(s: &mut Session) -> P {
     use filters::smooth;
     let mut p = first(s);
-    // look at a small print of that, then decide how much light the dark parts still need
+    // look at a small print of that, then decide how much light and colour it still needs
     let im = engine::render(s, &p, 160, false);
     let io::Px::U8(v) = &im.px else { return p };
-    let mut l: Vec<f32> = v.chunks_exact(3).map(|c| (0.2126 * c[0] as f32 + 0.7152 * c[1] as f32 + 0.0722 * c[2] as f32) / 255.0).collect();
+    let was = engine::reframe(&s.src, &engine::View::new(s.src.w, s.src.h, &p, 160));
+    let o: Vec<f32> = match &was.px {
+        io::Px::U8(o) => o.iter().map(|v| *v as f32 / 255.0).collect(),
+        io::Px::U16(o) => o.iter().map(|v| *v as f32 / 65535.0).collect(),
+    };
+    let luma = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    let mut chroma = 0.0;
+    let mut l: Vec<f32> = Vec::with_capacity(v.len() / 3);
+    let mut pair = Vec::with_capacity(v.len() / 3); // before and after, without the paper-white parts
+    for (c, o) in v.chunks_exact(3).zip(o.chunks_exact(3)) {
+        let (c, o) = ([c[0], c[1], c[2]].map(|v| v as f32 / 255.0), luma([o[0], o[1], o[2]]));
+        let [_, a, b] = color::oklab(c);
+        chroma += (a * a + b * b).sqrt();
+        l.push(luma(c));
+        if o < 0.9 {
+            pair.push([o, luma(c)]);
+        }
+    }
     l.sort_unstable_by(f32::total_cmp);
     let n = l.len() as f32;
-    let mean = l.iter().sum::<f32>() / n;
+    let (mean, chroma) = (l.iter().sum::<f32>() / n, chroma / n);
     let part = |t: f32| l.partition_point(|v| *v < t) as f32 / n;
     let (dark, bright) = (part(0.12), 1.0 - part(0.93));
     let night = (1.0 - smooth(l[l.len() / 2], 0.12, 0.22)) * (1.0 - smooth(mean, 0.20, 0.32));
-    let day = (1.0 - night) * ((0.42 - mean) * 1.8).clamp(0.0, 0.4) * (1.0 - smooth(bright, 0.06, 0.20));
+    let day = (1.0 - night) * ((0.45 - mean) * 2.4).clamp(0.0, 0.6) * (1.0 - smooth(bright, 0.07, 0.22));
     let lamp = night * ((0.25 / mean.max(0.02)).log2() * 0.75).clamp(0.0, 1.0);
     p.shadows = (1.9 * (dark - 0.06)).clamp(0.0, 0.7) * (1.0 - 0.5 * night);
-    p.exposure = (day + lamp) * (1.0 - 0.5 * smooth(s.noise, 0.01, 0.04));
+    // on a white ground the network can take a dark thing for the dark end of an overexposed photo
+    let mut lost = 0.0;
+    if pair.len() > l.len() / 50 {
+        let mid = pair.len() / 2;
+        let [a, b] = [0, 1].map(|i| {
+            pair.select_nth_unstable_by(mid, |x, y| x[i].total_cmp(&y[i]));
+            pair[mid][i]
+        });
+        lost = (2.4 * ((0.90 * a + 0.055) / (b + 0.055)).log2()).clamp(0.0, 1.2) * (1.0 - smooth(a, 0.45, 0.62));
+    }
+    p.exposure = (day + lamp).max(lost) * (1.0 - 0.5 * smooth(s.noise, 0.01, 0.04));
+    // dull colour gets some density back, a photo that is nearly grey on purpose stays so
+    p.saturation = (1.0 - night) * ((0.075 - chroma) * 5.0).clamp(0.0, 0.25) * smooth(chroma, 0.008, 0.03);
     p
 }
 
@@ -109,8 +138,8 @@ fn first(s: &Session) -> P {
         clarity: 0.55 * (1.0 - 0.6 * noisy),
         sharpen: 0.70 * (1.0 - 0.5 * noisy),
         denoise: 1.0,
-        subject: 0.55,
-        vignette: 0.10,
+        subject: 0.90,
+        vignette: 0.18,
         look: 0.0,
         look_amount: 1.0,
         angle: if level { s.angle } else { 0.0 },

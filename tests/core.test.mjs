@@ -77,6 +77,18 @@ test('results carry no metadata and state their colour space', () => {
   }
 });
 
+test('automatic result keeps white paper white and draws no glow around a subject', () => {
+  // a dark disc on white, the worst case for halos and for greyed backgrounds
+  const w = 480, h = 360, px = new Uint8Array(w * h * 4).fill(255);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (Math.hypot(x - 240, y - 190) < 90) px.set([92, 70, 58], (y * w + x) * 4);
+  full.openPixels(px, w, h);
+  const { data } = full.render(full.auto);
+  const at = (x, y) => Math.min(...data.subarray((y * w + x) * 4, (y * w + x) * 4 + 3));
+  for (const [x, y] of [[8, 8], [240, 60], [240, 94], [140, 190], [470, 350]]) assert.ok(at(x, y) >= 250, `white at ${x},${y} became ${at(x, y)}`);
+  const mid = (190 * w + 240) * 4, luma = 0.2126 * data[mid] + 0.7152 * data[mid + 1] + 0.0722 * data[mid + 2];
+  assert.ok(luma > 60, `the dark subject (74) is not pushed further down: ${luma}`);
+});
+
 test('size, crop, straighten and lens settings', () => {
   g.open(fixture('plain.png'));
   assert.deepEqual((({ width, height }) => [width, height])(shot(g.auto, { edge: 48 })), [48, 32]);

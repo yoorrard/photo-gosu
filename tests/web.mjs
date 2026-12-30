@@ -99,10 +99,11 @@ const editing = (tag) => async (page) => {
   assert.ok(b.chroma < 2 && a.chroma > 4, 'silver look removes colour');
   await change(page, () => page.click('#undo'));
   await page.click('#t-light');
+  const own = await page.locator('#s-exposure').inputValue(); // what the automatic developing chose
   const [c, d] = await change(page, () => slide(page, 'exposure', 1));
   assert.ok(d.mean > c.mean + 8, 'exposure brightens');
   await change(page, () => page.click('#undo'));
-  assert.equal(await page.locator('#s-exposure').inputValue(), '0');
+  assert.equal(await page.locator('#s-exposure').inputValue(), own);
   await change(page, () => page.click('#redo'));
   await page.click('#undo');
   await still(page);

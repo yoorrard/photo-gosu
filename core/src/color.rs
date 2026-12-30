@@ -63,6 +63,7 @@ pub struct Look {
     pub bright: f32,   // midtone lift
     pub chroma: f32,   // global multiplier - 1
     pub vibrance: f32, // extra for muted colours only
+    pub face: f32,     // calms skin that is turning red
     pub shadow: [f32; 2],
     pub light: [f32; 2],
     pub green: [f32; 3],  // hue shift (deg), chroma, lightness
@@ -75,26 +76,26 @@ pub struct Look {
 }
 
 const Z: Look = Look {
-    contrast: 0.0, pivot: 0.55, fade: 0.0, roll: 0.0, bright: 0.0, chroma: 0.0, vibrance: 0.0,
+    contrast: 0.0, pivot: 0.55, fade: 0.0, roll: 0.0, bright: 0.0, chroma: 0.0, vibrance: 0.0, face: 0.0,
     shadow: [0.0; 2], light: [0.0; 2], green: [0.0, 1.0, 0.0], blue: [0.0, 1.0, 0.0], orange: [0.0, 1.0, 0.0],
     mono: 0.0, mix: [0.0; 2], grain: 0.0, vignette: 0.0,
 };
 
 pub const LOOKS: [Look; 9] = [
     // 0 signature: depth in the midtones, clean separation between warm and cool
-    Look { contrast: 0.12, vibrance: 0.10, shadow: [-0.002, -0.005], light: [0.001, 0.004], green: [-3.0, 0.95, -0.006], blue: [0.0, 1.04, -0.012], orange: [0.0, 1.02, 0.004], ..Z },
+    Look { contrast: 0.15, vibrance: 0.125, shadow: [-0.0025, -0.006], light: [0.0012, 0.005], green: [-3.5, 0.94, -0.008], blue: [0.0, 1.05, -0.015], orange: [0.0, 1.025, 0.005], face: 0.16, ..Z },
     // 1 natural
     Z,
     // 2 airy: open shadows, pale clean colour
-    Look { contrast: -0.06, fade: 0.018, roll: 0.02, bright: 0.055, chroma: -0.06, vibrance: 0.05, shadow: [-0.003, -0.006], light: [0.002, 0.004], green: [6.0, 0.82, 0.02], blue: [-8.0, 0.92, 0.02], orange: [0.0, 0.96, 0.012], ..Z },
+    Look { contrast: -0.06, fade: 0.018, roll: 0.02, bright: 0.055, chroma: -0.06, vibrance: 0.05, shadow: [-0.003, -0.006], light: [0.002, 0.004], green: [6.0, 0.82, 0.02], blue: [-8.0, 0.92, 0.02], orange: [0.0, 0.96, 0.012], face: 0.16, ..Z },
     // 3 film: soft toe and shoulder, warm light, slightly green shadows
-    Look { contrast: 0.10, fade: 0.030, roll: 0.035, chroma: -0.05, vibrance: 0.06, shadow: [-0.009, -0.004], light: [0.004, 0.017], green: [-12.0, 0.78, -0.010], blue: [-14.0, 0.86, -0.006], orange: [3.0, 1.03, 0.0], grain: 0.30, vignette: 0.10, ..Z },
+    Look { contrast: 0.10, fade: 0.030, roll: 0.035, chroma: -0.05, vibrance: 0.06, shadow: [-0.009, -0.004], light: [0.004, 0.017], green: [-12.0, 0.78, -0.010], blue: [-14.0, 0.86, -0.006], orange: [3.0, 1.03, 0.0], grain: 0.30, vignette: 0.10, face: 0.16, ..Z },
     // 4 cinema: teal shadow against warm subject
-    Look { contrast: 0.20, fade: 0.012, roll: 0.02, chroma: -0.04, vibrance: 0.02, shadow: [-0.017, -0.021], light: [0.008, 0.021], green: [-16.0, 0.66, -0.020], blue: [-20.0, 0.88, -0.018], orange: [2.0, 1.05, 0.006], grain: 0.12, vignette: 0.20, ..Z },
+    Look { contrast: 0.20, fade: 0.012, roll: 0.02, chroma: -0.04, vibrance: 0.02, shadow: [-0.017, -0.021], light: [0.008, 0.021], green: [-16.0, 0.66, -0.020], blue: [-20.0, 0.88, -0.018], orange: [2.0, 1.05, 0.006], grain: 0.12, vignette: 0.20, face: 0.16, ..Z },
     // 5 golden hour
-    Look { contrast: 0.08, roll: 0.02, bright: 0.012, vibrance: 0.09, shadow: [0.005, 0.004], light: [0.013, 0.036], green: [-14.0, 0.90, 0.0], blue: [-6.0, 0.84, 0.0], orange: [0.0, 1.06, 0.010], vignette: 0.12, ..Z },
+    Look { contrast: 0.08, roll: 0.02, bright: 0.012, vibrance: 0.09, shadow: [0.005, 0.004], light: [0.013, 0.036], green: [-14.0, 0.90, 0.0], blue: [-6.0, 0.84, 0.0], orange: [0.0, 1.06, 0.010], vignette: 0.12, face: 0.16, ..Z },
     // 6 vivid travel
-    Look { contrast: 0.16, chroma: 0.05, vibrance: 0.22, shadow: [-0.002, -0.006], light: [0.001, 0.005], green: [-2.0, 1.02, -0.008], blue: [-2.0, 1.12, -0.022], orange: [0.0, 1.05, 0.004], ..Z },
+    Look { contrast: 0.16, chroma: 0.05, vibrance: 0.22, shadow: [-0.002, -0.006], light: [0.001, 0.005], green: [-2.0, 1.02, -0.008], blue: [-2.0, 1.12, -0.022], orange: [0.0, 1.05, 0.004], face: 0.16, ..Z },
     // 7 silver: long tonal scale
     Look { contrast: 0.17, fade: 0.006, roll: 0.012, mono: 1.0, mix: [0.16, 0.14], grain: 0.28, vignette: 0.18, ..Z },
     // 8 noir: deep blacks, luminous subject
@@ -142,6 +143,7 @@ pub fn finish(s: [f32; 3], p: &P) -> [f32; 3] {
     (a, b) = (a * r.cos() - b * r.sin(), a * r.sin() + b * r.cos());
     let muted = 1.0 - smooth(c0, 0.06, 0.20);
     gain *= 1.0 + k.chroma * z + k.vibrance * z * muted * (1.0 - 0.55 * skin);
+    gain *= 1.0 - k.face * z * skin * smooth(c0, 0.07, 0.12);
     let vs = p.saturation;
     gain *= if vs >= 0.0 { 1.0 + vs * (0.25 + 0.75 * muted) * (1.0 - 0.5 * skin) } else { 1.0 + vs };
     a *= gain;
@@ -177,14 +179,16 @@ pub fn bake(net: Option<&[f32]>, nn: usize, p: &P) -> Vec<[f32; 4]> {
     let mut out = Vec::with_capacity(N * N * N);
     let k = 1.0 / (N - 1) as f32;
     let amt = p.strength;
+    let white = net.map_or([0.0; 3], |t| sample(t, nn, [1.0; 3]));
     for bi in 0..N {
         for gi in 0..N {
             for ri in 0..N {
                 let mut s = [ri as f32 * k, gi as f32 * k, bi as f32 * k];
                 if let Some(t) = net {
                     let d = sample(t, nn, s);
+                    let near = smooth(s[0].min(s[1]).min(s[2]), 0.80, 1.0); // white itself stays white
                     for i in 0..3 {
-                        s[i] = (s[i] + amt * d[i]).clamp(0.0, 1.0);
+                        s[i] = (s[i] + amt * (d[i] - near * white[i])).clamp(0.0, 1.0);
                     }
                 }
                 let o = finish(s, p);
