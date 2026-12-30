@@ -9,6 +9,7 @@ function fresh() {
   g.load(0, parts.tone);
   g.load(1, parts.basis);
   g.load(2, parts.subject);
+  g.load(4, parts.frame);
   if (parts.depth) g.load(3, parts.depth, 294, 294);
 }
 
@@ -52,6 +53,7 @@ const ops = {
   },
   open,
   render: ({ params, edge, format, quality }) => g.render(params, { edge, format, quality }),
+  compose: ({ params, ratio }) => g.compose(params, ratio),
   lens({ depth }) {
     if (depth) {
       parts.depth = depth;

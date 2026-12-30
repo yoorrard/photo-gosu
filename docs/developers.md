@@ -25,8 +25,8 @@ tests/      시험
 import { Gosu } from './core/engine.js';
 
 const bytes = async (name) => new Uint8Array(await (await fetch(`./core/${name}`)).arrayBuffer());
-const [wasm, tone, basis, subject] = await Promise.all(['gosu.wasm', 'tone.gsu', 'basis.bin', 'subject.gsu'].map(bytes));
-const gosu = await Gosu.create({ wasm, tone, basis, subject });
+const [wasm, tone, basis, subject, frame] = await Promise.all(['gosu.wasm', 'tone.gsu', 'basis.bin', 'subject.gsu', 'frame.gsu'].map(bytes));
+const gosu = await Gosu.create({ wasm, tone, basis, subject, frame });
 
 gosu.open(new Uint8Array(await file.arrayBuffer()));
 const preview = gosu.render(gosu.auto, { edge: 1200, format: 'rgba' }); // { data, width, height }
@@ -41,6 +41,7 @@ CSP를 쓰는 사이트라면 `script-src`에 `'wasm-unsafe-eval'`이 필요합�
 - `gosu.facts`에는 크기, 노이즈, 기울기, 주인공 위치 같은 측정값이 있습니다.
 - `edge`는 결과의 긴 변입니다. 0이면 원래 크기입니다.
 - 형식은 `rgba`, `jpeg`, `png`, `png16`, `original`(보정 전 화면)입니다.
+- `gosu.compose(설정, 비율)`은 권하는 자르기 범위를 돌려줍니다. 비율은 가로 ÷ 세로이고 0이면 원본 비율입니다. `gosu.render({ ...gosu.auto, ...gosu.compose(gosu.auto, 4 / 5) })`처럼 씁니다.
 - 실패하면 `GosuError`가 나고 `code`가 `unsupported`, `too-large`, `corrupt`, `color`, `encode`, `empty` 중 하나입니다.
 - 배경 흐림을 쓰려면 `depth.gsu`(24.6 MB)를 받아 `gosu.load(3, depth, 294, 294)`로 넣고 `blur`를 0보다 크게 줍니다.
 

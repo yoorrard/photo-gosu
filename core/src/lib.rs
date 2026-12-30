@@ -6,6 +6,7 @@
 pub mod color;
 pub mod engine;
 pub mod filters;
+pub mod frame;
 pub mod io;
 pub mod lens;
 pub mod nn;
@@ -36,9 +37,10 @@ pub struct P {
     pub grain: f32,
     pub angle: f32,
     pub crop: [f32; 4],
+    pub upright: f32,
 }
 
-pub const PARAMS: usize = 24;
+pub const PARAMS: usize = 25;
 
 impl P {
     pub fn read(v: &[f32]) -> P {
@@ -67,6 +69,7 @@ impl P {
             grain: g(18, 0.0, 1.0, 0.0),
             angle: g(19, -15.0, 15.0, 0.0),
             crop: [g(20, 0.0, 1.0, 0.0), g(21, 0.0, 1.0, 0.0), g(22, 0.0, 1.0, 1.0), g(23, 0.0, 1.0, 1.0)],
+            upright: g(24, -20.0, 20.0, 0.0),
         }
     }
     pub fn write(&self) -> [f32; PARAMS] {
@@ -74,7 +77,7 @@ impl P {
             self.strength, self.exposure, self.contrast, self.highlights, self.shadows, self.warmth, self.tint,
             self.saturation, self.clarity, self.sharpen, self.denoise, self.subject, self.vignette, self.blur,
             self.focus[0], self.focus[1], self.look, self.look_amount, self.grain, self.angle, self.crop[0],
-            self.crop[1], self.crop[2], self.crop[3],
+            self.crop[1], self.crop[2], self.crop[3], self.upright,
         ]
     }
 }
@@ -134,6 +137,9 @@ fn first(s: &Session) -> P {
     let noisy = smooth(s.noise, 0.006, 0.03);
     let tilt = s.angle.abs();
     let level = s.angle_trust > 0.55 && tilt > 0.35 && tilt < 8.0;
+    // leaning buildings are set upright; a camera pointed far up or down was meant that way
+    let (tip, roll, sure) = s.up;
+    let tall = sure > 0.5 && (1.2..=14.0).contains(&tip.abs());
     P {
         clarity: 0.55 * (1.0 - 0.6 * noisy),
         sharpen: 0.70 * (1.0 - 0.5 * noisy),
@@ -142,7 +148,8 @@ fn first(s: &Session) -> P {
         vignette: 0.18,
         look: 0.0,
         look_amount: 1.0,
-        angle: if level { s.angle } else { 0.0 },
+        angle: if tall { roll } else if level { s.angle } else { 0.0 },
+        upright: if tall { 0.9 * tip } else { 0.0 },
         ..P::read(&[])
     }
 }
@@ -154,6 +161,8 @@ struct State {
     out: Vec<u8>,
     dims: (usize, usize),
     info: Vec<f32>,
+    map: [f32; 9],
+    frame: [f32; 5],
 }
 
 thread_local! {
@@ -186,7 +195,7 @@ pub unsafe extern "C" fn g_free(p: *mut u8, n: usize) {
     }
 }
 
-/// kind: 0 tone network, 1 colour basis, 2 subject network, 3 depth network for a w x h input
+/// kind: 0 tone network, 1 colour basis, 2 subject network, 3 depth network for a w x h input, 4 framing judge
 /// # Safety
 /// See `view`.
 #[no_mangle]
@@ -202,6 +211,7 @@ pub unsafe extern "C" fn g_model(kind: u32, p: *const u8, n: usize, w: usize, h:
                     .collect()
             }
             2 => s.models.subject = nn::Model::parse(b),
+            4 => s.models.frame = nn::Model::parse(b),
             3 => {
                 if let Some(m) = nn::Model::parse(b) {
                     s.models.depth.push((w, h, m));
@@ -214,6 +224,7 @@ pub unsafe extern "C" fn g_model(kind: u32, p: *const u8, n: usize, w: usize, h:
         match kind {
             0 => s.models.tone.is_none() as i32,
             2 => s.models.subject.is_none() as i32,
+            4 => s.models.frame.is_none() as i32,
             _ => 0,
         }
     })
@@ -228,7 +239,7 @@ fn start(r: Result<io::Image, io::Error>) -> i32 {
             let (fx, fy) = ses.focus();
             s.info = vec![
                 ses.src.w as f32, ses.src.h as f32, ses.noise, ses.soft, ses.angle, ses.angle_trust, ses.subject_trust,
-                fx, fy, ses.clipped, ses.mono as u8 as f32, ses.src.deep() as u8 as f32,
+                fx, fy, ses.clipped, ses.mono as u8 as f32, ses.src.deep() as u8 as f32, ses.up.0, ses.up.2,
             ];
             s.info.extend(set.write());
             s.session = Some(ses);
@@ -253,7 +264,7 @@ pub unsafe extern "C" fn g_open_rgba(p: *const u8, n: usize, w: usize, h: usize,
     start(io::from_rgba(w, h, view(p, n)).map(|im| io::upright(im, turn as u8)))
 }
 
-/// 12 facts about the open photo followed by `PARAMS` suggested settings.
+/// 14 facts about the open photo followed by `PARAMS` suggested settings.
 #[no_mangle]
 pub extern "C" fn g_info() -> *const f32 {
     with(|s| s.info.as_ptr())
@@ -281,8 +292,10 @@ pub unsafe extern "C" fn g_render(p: *const f32, n: usize, edge: usize, format: 
     with(|s| {
         let Some(ses) = &mut s.session else { return io::Error::Empty as i32 };
         s.out = Vec::new();
+        let view = engine::View::new(ses.src.w, ses.src.h, &set, edge);
+        s.map = view.unit(ses.src.w, ses.src.h);
         let im = if format == 4 {
-            engine::reframe(&ses.src, &engine::View::new(ses.src.w, ses.src.h, &set, edge))
+            engine::reframe(&ses.src, &view)
         } else {
             engine::render(ses, &set, edge, format == 3)
         };
@@ -323,6 +336,28 @@ pub extern "C" fn g_out_len() -> usize {
 pub extern "C" fn g_out_w() -> usize {
     with(|s| s.dims.0)
 }
+/// Suggested crop for the photo as turned by the settings. `ratio` is width / height, 0 keeps the photo's shape.
+/// Returns x0 y0 x1 y1 and how much better it is judged than the widest frame, or null without the judge.
+/// # Safety
+/// See `view`; `p` holds `n` f32 values.
+#[no_mangle]
+pub unsafe extern "C" fn g_compose(p: *const f32, n: usize, ratio: f32) -> *const f32 {
+    let v: Vec<f32> = view(p as *const u8, n * 4).chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+    let ratio = if ratio.is_finite() && ratio > 0.0 { ratio.clamp(0.2, 5.0) } else { 0.0 };
+    with(|s| {
+        let State { models, session, .. } = s;
+        let Some((c, gain)) = session.as_ref().and_then(|q| frame::compose(q, models, &P::read(&v), ratio)) else { return std::ptr::null() };
+        s.frame = [c[0], c[1], c[2], c[3], gain];
+        s.frame.as_ptr()
+    })
+}
+
+/// Row-major 3 x 3 matrix of the last render: 0..1 in the frame to 0..1 in the upright photo.
+#[no_mangle]
+pub extern "C" fn g_map() -> *const f32 {
+    with(|s| s.map.as_ptr())
+}
+
 #[no_mangle]
 pub extern "C" fn g_out_h() -> usize {
     with(|s| s.dims.1)

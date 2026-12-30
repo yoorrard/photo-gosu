@@ -24,6 +24,7 @@ pub struct Models {
     pub basis: Vec<f32>, // LUT_K * 3 * 17^3
     pub subject: Option<Model>,
     pub depth: Vec<(usize, usize, Model)>,
+    pub frame: Option<Model>, // judge of framing
 }
 
 /// Three planes of encoded values.
@@ -49,6 +50,7 @@ pub struct Session {
     pub soft: f32,
     pub angle: f32,
     pub angle_trust: f32,
+    pub up: (f32, f32, f32), // tip, roll, trust
     pub subject: Vec<f32>, // same size as proxy, empty when absent
     pub subject_trust: f32,
     pub depth: Vec<f32>, // same size as proxy, 0 far .. 1 near
@@ -354,6 +356,99 @@ pub fn horizon(p: &Planes) -> (f32, f32) {
     best
 }
 
+/// How far the camera was tipped back or down, from upright edges that lean towards each other.
+/// Returns (tip in degrees, roll in degrees, trust 0..1).
+pub fn upright(p: &Planes) -> (f32, f32, f32) {
+    let k = 480.0 / p.w.max(p.h) as f32;
+    let (w, h) = ((p.w as f32 * k) as usize, (p.h as f32 * k) as usize);
+    if w < 96 || h < 96 {
+        return (0.0, 0.0, 0.0);
+    }
+    let l = blur(&scale(&p.luma(), p.w, p.h, w, h), w, h, 1.0);
+    let mut q: Vec<[f32; 5]> = Vec::new(); // position, direction and weight of upright edges
+    for y in 2..h - 2 {
+        for x in 2..w - 2 {
+            let gx = l[y * w + x + 1] - l[y * w + x - 1];
+            let gy = l[(y + 1) * w + x] - l[(y - 1) * w + x];
+            let m = (gx * gx + gy * gy).sqrt();
+            if m >= 0.035 && gy.abs() < 0.42 * gx.abs() {
+                q.push([x as f32 + 0.5 - w as f32 / 2.0, y as f32 + 0.5 - h as f32 / 2.0, gx / m, gy / m, m.min(0.2)]);
+            }
+        }
+    }
+    if q.len() < 500 {
+        return (0.0, 0.0, 0.0);
+    }
+    let q: Vec<_> = q.iter().step_by(q.len() / 5000 + 1).cloned().collect();
+    let total: f32 = q.iter().map(|t| t[4]).sum();
+    let f = FOCAL * ((w * w + h * h) as f32).sqrt();
+    let mid = w as f32;
+    let mut acc = vec![0f32; w * 2 + 4];
+    let mut score = |up: f32, roll: f32| {
+        let ((su, cu), (s, c)) = (up.to_radians().sin_cos(), roll.to_radians().sin_cos());
+        acc.fill(0.0);
+        for &[x, y, gx, gy, m] in &q {
+            let (a, b) = (x * c + y * s, -x * s + y * c);
+            let z = b * su + f * cu;
+            let u = f * a / z;
+            // gradient of u in the photo must agree with the edge
+            let (ua, ub) = (1.0, -a * su / z);
+            let (nx, ny) = (ua * c - ub * s, ua * s + ub * c);
+            let off = (nx * gy - ny * gx).abs() / (nx * nx + ny * ny).sqrt();
+            let fit = 1.0 - off * (1.0 / 0.055);
+            let d = u + mid;
+            if fit > 0.0 && d >= 0.0 && d < (2 * w) as f32 {
+                let i = d as usize;
+                let r = d - i as f32;
+                acc[i] += m * fit * (1.0 - r);
+                acc[i + 1] += m * fit * r;
+            }
+        }
+        acc.iter().map(|a| a * a).sum::<f32>() / (total * total)
+    };
+    let (mut best, mut all) = ((0.0, 0.0, 0.0), Vec::new());
+    for i in -12..=12i32 {
+        for j in -8..=8i32 {
+            let v = score(i as f32 * 2.0, j as f32);
+            all.push(v);
+            if v > best.2 {
+                best = (i as f32 * 2.0, j as f32, v);
+            }
+        }
+    }
+    let c = best;
+    for i in -4..=4i32 {
+        for j in -4..=4i32 {
+            let t = (c.0 + i as f32 * 0.4, c.1 + j as f32 * 0.2);
+            let v = score(t.0, t.1);
+            if v > best.2 {
+                best = (t.0, t.1, v);
+            }
+        }
+    }
+    all.sort_by(|a, b| a.total_cmp(b));
+    let med = all[all.len() / 2];
+    if best.0.abs() > 23.0 || best.1.abs() > 7.5 {
+        return (0.0, 0.0, 0.0);
+    }
+    // one leaning pole says nothing about the camera; several upright lines across the frame do
+    score(best.0, best.1);
+    let (mut a1, mut a2, mut a4, mut m1, mut m2) = (1e-9f32, 1e-9f32, 1e-12f32, 0f32, 0f32);
+    let line: Vec<f32> = blur(&acc, w * 2 + 4, 1, 1.0);
+    for (i, v) in line.iter().enumerate() {
+        let (e, x) = (v * v, i as f32 / w as f32);
+        a1 += v;
+        a2 += e;
+        a4 += e * e;
+        m1 += e * x;
+        m2 += e * x * x;
+    }
+    let lines = a2 * a2 / a4 / 3.0;
+    let spread = (m2 / a2 - (m1 / a2).powi(2)).max(0.0).sqrt();
+    let trust = smooth(best.2 / med, 2.0, 3.0) * smooth(a1 / total, 0.095, 0.115) * smooth(lines, 5.0, 8.0) * smooth(spread, 0.06, 0.12);
+    (best.0, best.1, trust)
+}
+
 impl Session {
     pub fn open(src: Image, m: &Models) -> Session {
         let proxy = reduce(&src, PROXY);
@@ -372,6 +467,7 @@ impl Session {
             made,
             angle,
             angle_trust,
+            up: upright(&proxy),
             subject: Vec::new(),
             subject_trust: 0.0,
             depth: Vec::new(),
@@ -447,27 +543,63 @@ impl Session {
     }
 }
 
-/// Mapping from output pixels back to the source photo.
+/// Mapping from output pixels back to the source photo: a camera that is turned level again.
 #[derive(Clone, Copy)]
 pub struct View {
     pub w: usize,
     pub h: usize,
-    ox: f32,
-    oy: f32,
-    xx: f32,
-    xy: f32,
-    yx: f32,
-    yy: f32,
-    plain: bool,
+    m: [f32; 9],
+    flat: bool,  // no perspective, the last row of `m` is 0 0 1
+    plain: bool, // the photo as it is
+}
+
+/// Focal length in units of the photo's diagonal, between a phone's wide and a normal lens.
+const FOCAL: f32 = 0.72;
+
+fn mul(a: &[f32; 9], b: &[f32; 9]) -> [f32; 9] {
+    std::array::from_fn(|i| (0..3).map(|k| a[i / 3 * 3 + k] * b[k * 3 + i % 3]).sum())
+}
+fn apply(m: &[f32; 9], x: f32, y: f32) -> (f32, f32) {
+    let z = m[6] * x + m[7] * y + m[8];
+    ((m[0] * x + m[1] * y + m[2]) / z, (m[3] * x + m[4] * y + m[5]) / z)
 }
 
 impl View {
     pub fn new(sw: usize, sh: usize, p: &P, edge: usize) -> View {
         let (w, h) = (sw as f32, sh as f32);
-        let t = p.angle.clamp(-15.0, 15.0).to_radians();
-        let (s, c) = t.sin_cos();
-        // largest frame of the same shape that stays inside the rotated photo
-        let k = (1.0 / (c + s.abs() * h / w)).min(1.0 / (c + s.abs() * w / h));
+        let (s, c) = p.angle.clamp(-15.0, 15.0).to_radians().sin_cos();
+        let level = [c, -s, w / 2.0, s, c, h / 2.0, 0.0, 0.0, 1.0];
+        let up = p.upright.clamp(-20.0, 20.0).to_radians();
+        // full frame of the turned photo: scale `k` of the photo's shape around (0, v0)
+        let (turn, k, v0) = if up == 0.0 {
+            // largest frame of the same shape that stays inside the rotated photo
+            (level, (1.0 / (c + s.abs() * h / w)).min(1.0 / (c + s.abs() * w / h)), 0.0)
+        } else {
+            let f = FOCAL * (w * w + h * h).sqrt();
+            let (su, cu) = up.sin_cos();
+            // a point of the upright picture seen by the camera that was tilted back by `up`
+            let turn = mul(&level, &[f, 0.0, 0.0, 0.0, f * cu, f * f * su, 0.0, -su, f * cu]);
+            let inside = |k: f32, v: f32| {
+                [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)].iter().all(|(a, b)| {
+                    let (x, y) = (a * w * k / 2.0, v + b * h * k / 2.0);
+                    let (px, py) = apply(&turn, x, y);
+                    f * cu - y * su > 0.2 * f && px >= 0.0 && py >= 0.0 && px <= w && py <= h
+                })
+            };
+            let mut best = (0.02, -f * su / cu);
+            for i in -12..=12i32 {
+                let v = -f * su / cu + i as f32 / 24.0 * h;
+                let (mut lo, mut hi) = (0.0, 1.0);
+                for _ in 0..12 {
+                    let k = (lo + hi) / 2.0;
+                    if inside(k, v) { lo = k } else { hi = k }
+                }
+                if lo > best.0 {
+                    best = (lo, v);
+                }
+            }
+            (turn, best.0, best.1)
+        };
         let (fw, fh) = (w * k, h * k);
         let cl = |v: f32| v.clamp(0.0, 1.0);
         let (x0, y0, x1, y1) = (cl(p.crop[0]), cl(p.crop[1]), cl(p.crop[2]), cl(p.crop[3]));
@@ -476,28 +608,41 @@ impl View {
         let z = if edge == 0 { 1.0 } else { (edge as f32 / cw.max(ch)).min(1.0) };
         let (ow, oh) = ((cw * z).round().max(1.0), (ch * z).round().max(1.0));
         let (dx, dy) = (cw / ow, ch / oh);
-        let (cx, cy) = (((x0 + x1) / 2.0 - 0.5) * fw, ((y0 + y1) / 2.0 - 0.5) * fh);
-        let (mx, my) = (w / 2.0 + cx * c - cy * s, h / 2.0 + cx * s + cy * c);
+        let place = [dx, 0.0, (x0 - 0.5) * fw + dx / 2.0, 0.0, dy, v0 + (y0 - 0.5) * fh + dy / 2.0, 0.0, 0.0, 1.0];
+        let m = mul(&turn, &place);
+        // scaled so that the middle of the frame divides by one
+        let mid = m[6] * ow / 2.0 + m[7] * oh / 2.0 + m[8];
         View {
             w: ow as usize,
             h: oh as usize,
-            ox: mx - (ow / 2.0 - 0.5) * dx * c + (oh / 2.0 - 0.5) * dy * s,
-            oy: my - (ow / 2.0 - 0.5) * dx * s - (oh / 2.0 - 0.5) * dy * c,
-            xx: dx * c,
-            xy: -dy * s,
-            yx: dx * s,
-            yy: dy * c,
-            plain: t == 0.0 && z == 1.0 && x0 == 0.0 && y0 == 0.0 && x1 == 1.0 && y1 == 1.0,
+            m: m.map(|v| v / mid),
+            flat: up == 0.0,
+            plain: up == 0.0 && s == 0.0 && z == 1.0 && x0 == 0.0 && y0 == 0.0 && x1 == 1.0 && y1 == 1.0,
         }
     }
     /// Pixel centre in source pixel-centre coordinates + 0.5
     pub fn at(&self, x: f32, y: f32) -> (f32, f32) {
-        (self.ox + self.xx * x + self.xy * y, self.oy + self.yx * x + self.yy * y)
+        let m = &self.m;
+        if self.flat {
+            return (m[0] * x + m[1] * y + m[2], m[3] * x + m[4] * y + m[5]);
+        }
+        apply(m, x, y)
+    }
+    /// Source pixels per output pixel in the middle of the frame, and whether the photo is turned.
+    fn step(&self) -> (f32, bool) {
+        let (x, y) = (self.w as f32 / 2.0, self.h as f32 / 2.0);
+        let (a, b) = (self.at(x, y), self.at(x + 1.0, y));
+        ((b.0 - a.0).hypot(b.1 - a.1), !self.flat || self.m[3] != 0.0)
+    }
+    /// The same mapping from 0..1 in the frame to 0..1 in the photo.
+    pub fn unit(&self, sw: usize, sh: usize) -> [f32; 9] {
+        let to = [self.w as f32, 0.0, -0.5, 0.0, self.h as f32, -0.5, 0.0, 0.0, 1.0];
+        mul(&[1.0 / sw as f32, 0.0, 0.0, 0.0, 1.0 / sh as f32, 0.0, 0.0, 0.0, 1.0], &mul(&self.m, &to))
     }
 }
 
 /// Resample a proxy-sized plane into a view-shaped plane of size ow x oh.
-fn remap(p: &[f32], pw: usize, ph: usize, sw: usize, sh: usize, v: &View, ow: usize, oh: usize) -> Vec<f32> {
+pub fn remap(p: &[f32], pw: usize, ph: usize, sw: usize, sh: usize, v: &View, ow: usize, oh: usize) -> Vec<f32> {
     let mut out = Vec::with_capacity(ow * oh);
     let (kx, ky) = (pw as f32 / sw as f32, ph as f32 / sh as f32);
     let (gx, gy) = (v.w as f32 / ow as f32, v.h as f32 / oh as f32);
@@ -525,9 +670,9 @@ pub fn reframe(src: &Image, v: &View) -> Image {
     if v.plain {
         return src.clone();
     }
-    let shrink = (v.xx * v.xx + v.yx * v.yx).sqrt();
+    let (shrink, turned) = v.step();
     // Reduce first when the output is much smaller, then rotate on the smaller copy.
-    if shrink > 1.35 || v.yx != 0.0 && shrink > 1.05 {
+    if shrink > 1.35 || turned && shrink > 1.05 {
         let edge = ((src.w.max(src.h) as f32 / shrink).round() as usize).max(1);
         let p = reduce(src, edge);
         let (kx, ky) = (p.w as f32 / src.w as f32, p.h as f32 / src.h as f32);
@@ -595,7 +740,7 @@ fn sample_view(sw: usize, sh: usize, v: &View, kx: f32, ky: f32, mut load: impl 
 
 /// Work that only depends on geometry, kept between renders so sliders stay responsive.
 pub struct Cut {
-    key: [u32; 6],
+    key: [u32; 7],
     img: Image,
     w: usize,
     h: usize,
@@ -621,7 +766,7 @@ const SLAB: usize = 192;
 const EDGE: usize = 16;
 const KNEE: f32 = 0.86;
 
-fn cut(s: &Session, view: &View, key: [u32; 6]) -> Cut {
+fn cut(s: &Session, view: &View, key: [u32; 7]) -> Cut {
     let img = reframe(&s.src, view);
     let proxy = if view.plain { s.proxy.clone() } else { reduce(&img, PROXY) };
     let y = proxy.luma();
@@ -645,7 +790,7 @@ fn cut(s: &Session, view: &View, key: [u32; 6]) -> Cut {
 pub fn render(s: &mut Session, p: &P, edge: usize, deep: bool) -> Image {
     let view = View::new(s.src.w, s.src.h, p, edge);
     let key = [
-        p.angle.to_bits(), p.crop[0].to_bits(), p.crop[1].to_bits(), p.crop[2].to_bits(), p.crop[3].to_bits(),
+        p.angle.to_bits(), p.upright.to_bits(), p.crop[0].to_bits(), p.crop[1].to_bits(), p.crop[2].to_bits(), p.crop[3].to_bits(),
         (edge as u32) << 1 | !s.depth.is_empty() as u32,
     ];
     let slot = match edge {
@@ -808,12 +953,18 @@ fn light(p: &P, s: &Session, subject: &[f32], y: &[f32], w: usize, h: usize) -> 
             let edge = w.max(h) as f32;
             let near = blur(subject, w, h, edge * 0.008);
             let far = blur(subject, w, h, edge * 0.12);
+            // bright patches at the border pull the eye out of the picture: printers burn them in
+            let patch = blur(y, w, h, edge * 0.02);
+            let rim = 0.14 * w.min(h) as f32;
             for k in 0..w * h {
                 let q = 0.8 * subject[k] + 0.2 * near[k];
                 let ground = (1.0 - q) * (1.0 - (1.2 * far[k]).min(1.0));
                 // paper white stays white
                 let tone = smooth(y[k], 0.05, 0.4) * (1.0 - smooth(y[k], 0.70, 0.90));
-                ev[k] += strength * (lift * q - calm * ground * tone);
+                let (i, j) = (k % w, k / w);
+                let side = 1.0 - smooth(i.min(w - 1 - i).min(j).min(h - 1 - j) as f32 / rim, 0.1, 1.0);
+                let pull = side * smooth(patch[k] - on.max(off), 0.04, 0.28);
+                ev[k] += strength * (lift * q - (calm + 0.30 * pull) * ground * tone);
             }
         }
     }

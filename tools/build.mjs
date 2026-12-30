@@ -31,7 +31,7 @@ const uri = (f, type) => `data:${type};base64,${b64(f)}`;
 const engine = wrap('core/engine.js', ['Gosu', 'GosuError', 'NEUTRAL', 'LOOKS']);
 const worker = `'use strict';\n${engine}${read('worker.js', 'utf8').replace(/^import .*$/gm, '')}`;
 const files = { worker };
-for (const f of ['gosu.wasm', 'tone.gsu', 'basis.bin', 'subject.gsu']) files[f] = b64(`core/${f}`);
+for (const f of ['gosu.wasm', 'tone.gsu', 'basis.bin', 'subject.gsu', 'frame.gsu']) files[f] = b64(`core/${f}`);
 for (const f of readdirSync(join(WEB, 'demo')).filter((f) => f.endsWith('.jpg'))) files[f.replace('.jpg', '')] = uri(`demo/${f}`, 'image/jpeg');
 const app = read('app.js', 'utf8').replace(/^import .*$/gm, '').replace('import.meta.url', "''");
 const script = `globalThis.GOSU_FILES = ${JSON.stringify(files)};\n${engine}${wrap('i18n.js', ['language', 'paint', 't']).replace('language, paint, t } = (', 'language, paint: speak, t } = (')}${wrap('zip.js', ['Zip'])}${app}`.replace(/<\/script/gi, '<\\/script');

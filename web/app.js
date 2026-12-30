@@ -9,7 +9,7 @@ const stage = $('stage'), frame = $('frame'), after = $('after'), before = $('be
 /* ---------- engine ---------- */
 
 const EMBED = globalThis.GOSU_FILES; // set only in the single-file version
-const NAMES = { wasm: 'gosu.wasm', tone: 'tone.gsu', basis: 'basis.bin', subject: 'subject.gsu' };
+const NAMES = { wasm: 'gosu.wasm', tone: 'tone.gsu', basis: 'basis.bin', subject: 'subject.gsu', frame: 'frame.gsu' };
 let worker, seq = 0;
 const wait = new Map();
 
@@ -79,11 +79,12 @@ const TOOLS = {
   hue: [['warmth', -1, 1], ['tint', -1, 1], ['saturation', -1, 1]],
   detail: [['clarity', -1, 1.5], ['sharpen', 0, 2], ['denoise', 0, 1.5], ['grain', 0, 1]],
   lens: [['blur', 0, 1], ['subject', 0, 1.5], ['vignette', -1, 1]],
-  frame: [['angle', -15, 15]],
+  frame: [['angle', -15, 15], ['upright', -20, 20]],
 };
-const RATIOS = [['free', null], ['whole', 0], ['1:1', 1], ['4:5', 0.8], ['3:4', 0.75], ['9:16', 9 / 16], ['3:2', 1.5], ['4:3', 4 / 3], ['16:9', 16 / 9]];
+const RATIOS = [['best', -1], ['whole', 0], ['free', null], ['1:1', 1], ['4:5', 0.8], ['3:4', 0.75], ['9:16', 9 / 16], ['3:2', 1.5], ['4:3', 4 / 3], ['16:9', 16 / 9]];
 const FULL = { cropX0: 0, cropY0: 0, cropX1: 1, cropY1: 1 };
-const PLACE = ['angle', 'focusX', 'focusY', 'turn', ...Object.keys(FULL)];
+const DEGREES = ['angle', 'upright'];
+const PLACE = ['angle', 'upright', 'focusX', 'focusY', 'turn', ...Object.keys(FULL)];
 const params = (i) => ({ ...NEUTRAL, ...i.auto, ...i.over });
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
@@ -211,9 +212,10 @@ function paint() {
     if (p.blur > 0 && !lensReady && !i.facts.subjectTrust) p.blur = 0;
     const r = await call('render', { params: p, edge: e, format: 'rgba' });
     if (cur !== i) return;
+    i.map = r.map;
     put(after, r);
     if (!zoom && gesture) slow = performance.now() - from > (slow ? 45 : 90);
-    const key = [p.angle, p.cropX0, p.cropY0, p.cropX1, p.cropY1, e, items.indexOf(i), i.over.turn].join();
+    const key = [p.angle, p.upright, p.cropX0, p.cropY0, p.cropX1, p.cropY1, e, items.indexOf(i), i.over.turn].join();
     if (key !== base && !(slow && gesture)) {
       put(before, await call('render', { params: p, edge: e, format: 'original' }));
       base = key;
@@ -362,25 +364,25 @@ async function setZoom(on, e) {
 
 /* ---------- geometry ---------- */
 
-// frame position (0..1) to photo position, following the renderer's own geometry
+// frame position (0..1) to photo position and back, with the matrix the renderer reports for what is on screen
+const put3 = (m, x, y) => {
+  const z = m[6] * x + m[7] * y + m[8];
+  return [(m[0] * x + m[1] * y + m[2]) / z, (m[3] * x + m[4] * y + m[5]) / z];
+};
 function toSource(x, y) {
-  const p = shown(cur), { width: w, height: h } = cur.facts, a = (p.angle * Math.PI) / 180;
-  const s = Math.sin(a), c = Math.cos(a), k = Math.min(1 / (c + (Math.abs(s) * h) / w), 1 / (c + (Math.abs(s) * w) / h));
-  const u = (p.cropX0 + (p.cropX1 - p.cropX0) * x - 0.5) * w * k, v = (p.cropY0 + (p.cropY1 - p.cropY0) * y - 0.5) * h * k;
-  return [clamp((w / 2 + u * c - v * s) / w, 0, 1), clamp((h / 2 + u * s + v * c) / h, 0, 1)];
+  return put3(cur.map, x, y).map((v) => clamp(v, 0, 1));
 }
 function toFrame(x, y) {
-  const p = shown(cur), { width: w, height: h } = cur.facts, a = (p.angle * Math.PI) / 180;
-  const s = Math.sin(a), c = Math.cos(a), k = Math.min(1 / (c + (Math.abs(s) * h) / w), 1 / (c + (Math.abs(s) * w) / h));
-  const dx = (x - 0.5) * w, dy = (y - 0.5) * h, u = (dx * c + dy * s) / (w * k) + 0.5, v = (-dx * s + dy * c) / (h * k) + 0.5;
-  return [(u - p.cropX0) / (p.cropX1 - p.cropX0), (v - p.cropY0) / (p.cropY1 - p.cropY0)];
+  const [a, b, c, d, e, f, g, i, k] = cur.map;
+  // the adjugate is enough: a common factor cancels out
+  return put3([e * k - f * i, c * i - b * k, b * f - c * e, f * g - d * k, a * k - c * g, c * d - a * f, d * i - e * g, b * g - a * i, a * e - b * d], x, y);
 }
 const focus = () => {
   const p = params(cur);
   return p.focusX >= 0 ? [p.focusX, p.focusY] : [cur.facts.focusX, cur.facts.focusY];
 };
 function drawFocus() {
-  const on = tab === 'lens' && cur?.auto && params(cur).blur > 0;
+  const on = tab === 'lens' && cur?.map && params(cur).blur > 0;
   $('focus').hidden = !on;
   if (!on) return;
   const [x, y] = toFrame(...focus());
@@ -394,20 +396,20 @@ function drawCrop() {
   Object.assign(box.style, { left: `${p.cropX0 * 100}%`, top: `${p.cropY0 * 100}%`, width: `${(p.cropX1 - p.cropX0) * 100}%`, height: `${(p.cropY1 - p.cropY0) * 100}%` });
 }
 const shape = () => cur.facts.width / cur.facts.height;
-function setRatio(name, r) {
+async function setRatio(name, r) {
   ratio = name;
   if (r === null) return panel();
   if (r === 0) return edit(FULL, true), panel();
-  // largest frame of that shape, centred on what the photo is about
-  const w = Math.min(1, r / shape()), h = Math.min(1, shape() / r);
-  const [fx, fy] = focus(), x = clamp(fx - w / 2, 0, 1 - w), y = clamp(fy - h * 0.45, 0, 1 - h);
-  edit({ cropX0: x, cropY0: y, cropX1: x + w, cropY1: y + h }, true);
+  const i = cur, best = await lane(() => cur === i && loaded === i && call('compose', { params: params(i), ratio: Math.max(r, 0) }));
+  if (!best || cur !== i) return;
+  const { gain, ...crop } = best;
+  edit(crop, true);
   panel();
 }
 box.addEventListener('pointerdown', (e) => {
   e.stopPropagation();
   const r = frame.getBoundingClientRect(), p = params(cur), h = e.target.dataset.h, a = [p.cropX0, p.cropY0, p.cropX1, p.cropY1];
-  const lock = RATIOS.find(([n]) => n === ratio)?.[1], q = lock ? shape() / lock : ratio === 'whole' ? 1 : 0;
+  const lock = RATIOS.find(([n]) => n === ratio)?.[1], q = lock > 0 ? shape() / lock : ratio === 'whole' || ratio === 'best' ? 1 : 0;
   const [x0, y0] = [e.clientX, e.clientY];
   drag(e, (m) => {
     const dx = (m.clientX - x0) / r.width, dy = (m.clientY - y0) / r.height;
@@ -487,9 +489,9 @@ const h = (tag, props = {}, ...kids) => {
 };
 
 function slider([key, lo, hi]) {
-  const show = (v) => (key === 'angle' ? `${v.toFixed(1)}°` : Math.round(v * 100));
+  const show = (v) => (DEGREES.includes(key) ? `${v.toFixed(1)}°` : Math.round(v * 100));
   const auto = cur.auto[key] ?? NEUTRAL[key], out = h('output', { textContent: show(params(cur)[key]) });
-  const input = h('input', { type: 'range', id: `s-${key}`, min: lo, max: hi, step: key === 'angle' ? 0.1 : 0.01, value: params(cur)[key] });
+  const input = h('input', { type: 'range', id: `s-${key}`, min: lo, max: hi, step: DEGREES.includes(key) ? 0.1 : 0.01, value: params(cur)[key] });
   const mark = () => input.style.setProperty('--v', (input.value - lo) / (hi - lo));
   input.style.setProperty('--auto', (auto - lo) / (hi - lo));
   input.style.setProperty('--z', -lo / (hi - lo));

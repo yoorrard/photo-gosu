@@ -4,15 +4,15 @@
 export const PARAMS = [
   'strength', 'exposure', 'contrast', 'highlights', 'shadows', 'warmth', 'tint', 'saturation', 'clarity',
   'sharpen', 'denoise', 'subject', 'vignette', 'blur', 'focusX', 'focusY', 'look', 'lookAmount', 'grain',
-  'angle', 'cropX0', 'cropY0', 'cropX1', 'cropY1',
+  'angle', 'cropX0', 'cropY0', 'cropX1', 'cropY1', 'upright',
 ];
 export const NEUTRAL = {
   strength: 1, exposure: 0, contrast: 0, highlights: 0, shadows: 0, warmth: 0, tint: 0, saturation: 0, clarity: 0,
   sharpen: 0, denoise: 0, subject: 0, vignette: 0, blur: 0, focusX: -1, focusY: -1, look: 0, lookAmount: 0, grain: 0,
-  angle: 0, cropX0: 0, cropY0: 0, cropX1: 1, cropY1: 1,
+  angle: 0, cropX0: 0, cropY0: 0, cropX1: 1, cropY1: 1, upright: 0,
 };
 export const LOOKS = ['signature', 'natural', 'airy', 'film', 'cinema', 'golden', 'vivid', 'silver', 'noir'];
-const FACTS = ['width', 'height', 'noise', 'softness', 'tilt', 'tiltTrust', 'subjectTrust', 'focusX', 'focusY', 'clipped', 'mono', 'deep'];
+const FACTS = ['width', 'height', 'noise', 'softness', 'tilt', 'tiltTrust', 'subjectTrust', 'focusX', 'focusY', 'clipped', 'mono', 'deep', 'lean', 'leanTrust'];
 const FORMAT = { rgba: 0, jpeg: 1, png: 2, png16: 3, original: 4 };
 const ERRORS = { 1: 'unsupported', 2: 'too-large', 3: 'corrupt', 4: 'color', 5: 'encode', 6: 'empty' };
 
@@ -32,12 +32,13 @@ export class Gosu {
     this.auto = null;
   }
 
-  static async create({ wasm, tone, basis, subject }) {
+  static async create({ wasm, tone, basis, subject, frame }) {
     const module = wasm instanceof WebAssembly.Module ? wasm : await WebAssembly.compile(wasm);
     const g = new Gosu(module);
     if (tone) g.load(0, tone);
     if (basis) g.load(1, basis);
     if (subject) g.load(2, subject);
+    if (frame) g.load(4, frame);
     return g;
   }
 
@@ -79,14 +80,26 @@ export class Gosu {
     return this.x.g_depth() === 0;
   }
 
-  /** @returns {{width:number,height:number,data:Uint8Array}} pixels for 'rgba'/'original', file bytes otherwise */
+  /** @returns {{width:number,height:number,data:Uint8Array,map:number[]}} pixels for 'rgba'/'original', file bytes otherwise;
+   *  `map` is the 3 x 3 matrix from a place in the result (0..1) to the place in the photo (0..1) */
   render(params = {}, { edge = 0, format = 'rgba', quality = 95 } = {}) {
     const full = { ...NEUTRAL, ...params };
     const v = new Float32Array(PARAMS.map((k) => full[k]));
     const code = this.#send(new Uint8Array(v.buffer), (p) => this.x.g_render(p, v.length, edge, FORMAT[format], quality));
     if (code) throw new GosuError(ERRORS[code] ?? 'unknown');
     const data = new Uint8Array(this.x.memory.buffer, this.x.g_out(), this.x.g_out_len()).slice();
-    return { width: this.x.g_out_w(), height: this.x.g_out_h(), data };
+    return { width: this.x.g_out_w(), height: this.x.g_out_h(), data, map: [...new Float32Array(this.x.memory.buffer, this.x.g_map(), 9)] };
+  }
+
+  /** Suggested crop for the photo as turned by `params`; `ratio` is width / height, 0 keeps its shape.
+   *  @returns {{cropX0:number,cropY0:number,cropX1:number,cropY1:number,gain:number}|null} */
+  compose(params = {}, ratio = 0) {
+    const full = { ...NEUTRAL, ...params }, v = new Float32Array(PARAMS.map((k) => full[k]));
+    if (!this.facts) throw new GosuError('empty');
+    const p = this.#send(new Uint8Array(v.buffer), (p) => this.x.g_compose(p, v.length, ratio));
+    if (!p) return null;
+    const [cropX0, cropY0, cropX1, cropY1, gain] = new Float32Array(this.x.memory.buffer, p, 5);
+    return { cropX0, cropY0, cropX1, cropY1, gain };
   }
 
   /** Overwrites and releases the photo. */

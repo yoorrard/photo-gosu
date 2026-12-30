@@ -16,7 +16,8 @@ const HELP = `photo-gosu PHOTO|FOLDER ... [options]
       --strength N     0..1.5   automatic developing (default 1)
       --look-amount N  0..1.5   strength of the look (default 1)
       --blur N         0..1     background blur, uses the depth model
-      --ratio W:H      crop to a shape around the subject, e.g. 4:5
+      --compose        crop to the best frame, keeping the shape of the photo
+      --ratio W:H      crop to the best frame of this shape, e.g. 4:5
       --set K=V        any setting, repeatable, e.g. --set exposure=0.3 --set warmth=-0.2
   -s, --size PX        longest side of the result (default: original size)
   -f, --format NAME    jpeg png png16 (default jpeg)
@@ -45,18 +46,14 @@ async function keep(dir, stem, ext, data) {
   }
 }
 
-function frame(ratio, { width, height, focusX, focusY }) {
-  const [a, b] = ratio.split(':').map(Number), r = a / b, own = width / height;
-  const w = Math.min(1, r / own), h = Math.min(1, own / r), fit = (v, z) => Math.min(1 - z, Math.max(0, v));
-  const x = fit(focusX - w / 2, w), y = fit(focusY - h * 0.45, h);
-  return { cropX0: x, cropY0: y, cropX1: x + w, cropY1: y + h };
-}
-
 async function develop(g, path, o) {
   const started = performance.now();
   g.open(await readFile(path));
   const p = { ...g.auto, ...o.params };
-  if (o.ratio) Object.assign(p, frame(o.ratio, g.facts));
+  if (o.ratio || o.compose) {
+    const [a, b] = (o.ratio ?? '0:1').split(':').map(Number), { gain, ...crop } = g.compose(p, a / b);
+    Object.assign(p, crop);
+  }
   if (p.blur > 0) g.depth();
   const r = g.render(p, { edge: o.size, format: o.format, quality: o.quality });
   const dir = o.out ?? join(dirname(resolve(path)), 'gosu');
@@ -106,7 +103,7 @@ async function main() {
   let a;
   try {
     const s = (short) => ({ type: 'string', ...(short && { short }) }), b = { type: 'boolean' };
-    a = parseArgs({ allowPositionals: true, options: { out: s('o'), look: s('l'), strength: s(), 'look-amount': s(), blur: s(), ratio: s(), set: { ...s(), multiple: true }, size: s('s'), format: s('f'), quality: s('q'), compare: b, anonymous: b, jobs: s(), json: b, help: { ...b, short: 'h' } } });
+    a = parseArgs({ allowPositionals: true, options: { out: s('o'), look: s('l'), strength: s(), 'look-amount': s(), blur: s(), ratio: s(), set: { ...s(), multiple: true }, size: s('s'), format: s('f'), quality: s('q'), compare: b, compose: b, anonymous: b, jobs: s(), json: b, help: { ...b, short: 'h' } } });
   } catch (e) {
     return fail(e.message);
   }
@@ -140,7 +137,7 @@ async function main() {
     else photos.push(p);
   }
   if (!photos.length) return fail('no photos found');
-  const job = { params, ratio: v.ratio, size: Math.round(+(v.size ?? 0)), format: v.format ?? 'jpeg', quality: +(v.quality ?? 95), compare: v.compare, anonymous: v.anonymous, out: v.out && resolve(v.out) };
+  const job = { params, ratio: v.ratio, compose: v.compose, size: Math.round(+(v.size ?? 0)), format: v.format ?? 'jpeg', quality: +(v.quality ?? 95), compare: v.compare, anonymous: v.anonymous, out: v.out && resolve(v.out) };
   const cores = availableParallelism?.() ?? cpus().length;
   const jobs = Math.min(photos.length, Math.round(+(v.jobs ?? Math.max(1, Math.min(cores - 1, 6, Math.floor(freemem() / 1e9))))));
   let bad = 0;

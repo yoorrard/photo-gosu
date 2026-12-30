@@ -141,12 +141,47 @@ test('closing forgets the photo', () => {
   assert.throws(() => shot(NEUTRAL), { code: 'empty' });
 });
 
+test('levelling, upright correction and cropping land where the map says, without empty corners', () => {
+  const W = 240, H = 160, px = new Uint8Array(W * H * 4).fill(255);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) px.set([40 + (x / W) * 170, 40 + (y / H) * 170, 90], (y * W + x) * 4);
+  g.openPixels(px, W, H);
+  for (const place of [{ angle: 7 }, { upright: 14 }, { upright: -18, angle: -4 }, { upright: 9, angle: 3, cropX0: 0.2, cropY0: 0.1, cropX1: 0.75, cropY1: 0.9 }]) {
+    const r = shot({ ...NEUTRAL, ...place }), m = r.map;
+    for (const [u, v] of [[0.02, 0.03], [0.98, 0.02], [0.5, 0.5], [0.03, 0.97], [0.97, 0.96], [0.3, 0.7]]) {
+      const z = m[6] * u + m[7] * v + m[8], x = (m[0] * u + m[1] * v + m[2]) / z, y = (m[3] * u + m[4] * v + m[5]) / z;
+      assert.ok(x > -0.001 && x < 1.001 && y > -0.001 && y < 1.001, `${JSON.stringify(place)} looks outside the photo at ${u},${v}`);
+      near(pixel(r, Math.floor(u * r.width), Math.floor(v * r.height)), [40 + x * 170, 40 + y * 170, 90], 4, JSON.stringify(place));
+    }
+  }
+});
+
+test('suggested frames keep the asked shape, stay inside the photo and never lose the subject', () => {
+  const W = 480, H = 320, px = new Uint8Array(W * H * 4).fill(255);
+  for (const cx of [110, 240, 380]) {
+    // a red ball on a plain ground
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const d = Math.hypot(x - cx, y - 190) / 52, k = 1 - 0.5 * Math.min(1, Math.hypot(x - cx + 18, y - 172) / 80);
+      px.set(d < 1 ? [235 * k, 50 * k, 40 * k] : [150 - y / 8, 165 - y / 8, 170 - y / 8], (y * W + x) * 4);
+    }
+    full.openPixels(px, W, H);
+    assert.ok(full.facts.subjectTrust > 0.3, 'the ball is found');
+    for (const ratio of [0, 1, 0.8, 9 / 16, 16 / 9]) {
+      const c = full.compose(full.auto, ratio), w = (c.cropX1 - c.cropX0) * W, h = (c.cropY1 - c.cropY0) * H;
+      assert.ok(Math.abs(w / h - (ratio || W / H)) < 0.02, `shape ${ratio}`);
+      assert.ok(c.cropX0 >= 0 && c.cropY0 >= 0 && c.cropX1 <= 1.0001 && c.cropY1 <= 1.0001);
+      assert.ok(c.cropX0 * W < cx - 50 && c.cropX1 * W > cx + 50 && c.cropY0 * H < 140 && c.cropY1 * H > 240, `ball at ${cx}, shape ${ratio}: ${JSON.stringify(c)}`);
+    }
+  }
+  assert.throws(() => (full.close(), full.compose(NEUTRAL, 1)), { code: 'empty' });
+});
+
 test('command line writes new files and never overwrites', () => {
   const out = mkdtempSync(join(tmpdir(), 'gosu-'));
   try {
     const run = () => execFileSync(process.execPath, [join(HERE, '../cli/gosu.mjs'), join(HERE, 'fixtures/turn6.jpg'), '-o', out, '--json', '--look', 'film', '--ratio', '1:1'], { encoding: 'utf8' });
     const a = JSON.parse(run()), b = JSON.parse(run());
-    assert.deepEqual([a.width, a.height], [64, 64]);
+    assert.equal(a.width, a.height);
+    assert.ok(a.width >= 40 && a.width <= 64);
     assert.notEqual(a.output, b.output);
     assert.equal(readdirSync(out).length, 2);
   } finally {

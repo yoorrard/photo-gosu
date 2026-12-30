@@ -20,11 +20,11 @@ from wasmtime import Config, Engine, Instance, Module, Store
 CORE = Path(__file__).resolve().parent.parent / "web" / "core"
 PARAMS = (
     "strength exposure contrast highlights shadows warmth tint saturation clarity sharpen denoise subject vignette blur "
-    "focusX focusY look lookAmount grain angle cropX0 cropY0 cropX1 cropY1"
+    "focusX focusY look lookAmount grain angle cropX0 cropY0 cropX1 cropY1 upright"
 ).split()
 NEUTRAL = {**dict.fromkeys(PARAMS, 0.0), "strength": 1.0, "focusX": -1.0, "focusY": -1.0, "cropX1": 1.0, "cropY1": 1.0}
 LOOKS = "signature natural airy film cinema golden vivid silver noir".split()
-FACTS = "width height noise softness tilt tiltTrust subjectTrust focusX focusY clipped mono deep".split()
+FACTS = "width height noise softness tilt tiltTrust subjectTrust focusX focusY clipped mono deep lean leanTrust".split()
 FORMATS = {"rgba": 0, "jpeg": 1, "png": 2, "png16": 3, "original": 4}
 ERRORS = {1: "unsupported", 2: "too-large", 3: "corrupt", 4: "color", 5: "encode", 6: "empty"}
 
@@ -42,7 +42,7 @@ class Gosu:
         self._x = Instance(self._s, Module.from_file(engine, str(Path(core) / "gosu.wasm")), []).exports(self._s)
         self._m = self._x["memory"]
         self.facts = self.auto = None
-        parts = [(0, "tone.gsu", 0), (1, "basis.bin", 0), (2, "subject.gsu", 0)] + ([(3, "depth.gsu", 294)] if lens else [])
+        parts = [(0, "tone.gsu", 0), (1, "basis.bin", 0), (2, "subject.gsu", 0), (4, "frame.gsu", 0)] + ([(3, "depth.gsu", 294)] if lens else [])
         for kind, name, size in parts:
             if self._send((Path(core) / name).read_bytes(), lambda p, n: self._call("g_model", kind, p, n, size, size)):
                 raise GosuError("model")
@@ -84,6 +84,15 @@ class Gosu:
         self.size = self._call("g_out_w"), self._call("g_out_h")
         at = self._call("g_out")
         return bytes(self._m.read(self._s, at, at + self._call("g_out_len")))
+
+    def compose(self, params=None, ratio=0.0):
+        """Suggested crop, ready to merge into the settings. ratio is width / height, 0 keeps the photo's shape."""
+        full = {**NEUTRAL, **(params or {})}
+        data = struct.pack(f"<{len(PARAMS)}f", *(full[k] for k in PARAMS))
+        at = self._send(data, lambda p, _: self._call("g_compose", p, len(PARAMS), ratio))
+        if not at:
+            raise GosuError("empty")
+        return dict(zip(("cropX0", "cropY0", "cropX1", "cropY1"), struct.unpack("<4f", self._m.read(self._s, at, at + 16))))
 
     def close(self):
         self._call("g_close")

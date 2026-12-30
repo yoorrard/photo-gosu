@@ -139,7 +139,9 @@ pub fn finish(s: [f32; 3], p: &P) -> [f32; 3] {
         gain *= 1.0 + w * (m[1] - 1.0) * z;
         lift += w * m[2] * z;
     }
-    let r = (rot * (1.0 - 0.8 * skin)).to_radians();
+    // observers prefer skin of every shade near one hue (about 45 degrees here), so stray casts lean back to it
+    let stray = (45.0 - hue) * band(hue, 45.0, 28.0) * skin * 0.3 * (1.0 - k.mono) * z.min(1.0);
+    let r = (rot * (1.0 - 0.8 * skin) + stray).to_radians();
     (a, b) = (a * r.cos() - b * r.sin(), a * r.sin() + b * r.cos());
     let muted = 1.0 - smooth(c0, 0.06, 0.20);
     gain *= 1.0 + k.chroma * z + k.vibrance * z * muted * (1.0 - 0.55 * skin);
