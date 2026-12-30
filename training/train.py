@@ -3,6 +3,7 @@ Stage 2: keep that, and nudge real snapshots towards the look of finished photos
 
     python train.py DATA OUT --epochs 18
     python train.py DATA OUT --stage2 --init OUT/tone.pt --epochs 4
+    python train.py DATA OUT --init OUT/tone.pt --factors 1 --epochs 5 --lr 5e-4   (v2: weighs what factors.py found weak)
 
 DATA holds pro.npy and snap.npy, uint8 [N,192,192,3], built by prepare.py. Photos are not redistributed.
 """
@@ -16,6 +17,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from degrade import degrade
+from factors import card, factors
 from model import Darkroom, luma, oklab
 
 ap = argparse.ArgumentParser()
@@ -29,13 +31,15 @@ ap.add_argument("--pretrained")
 ap.add_argument("--stage2", action="store_true")
 ap.add_argument("--adv", type=float, default=0.012)
 ap.add_argument("--threads", type=int, default=4)
+ap.add_argument("--hold", type=int, default=192)
+ap.add_argument("--factors", type=float, default=0.0)
 z = ap.parse_args()
 torch.set_num_threads(z.threads)
 torch.manual_seed(1)
 rng = np.random.default_rng(1)
 
 pro = np.load(f"{z.data}/pro.npy", mmap_mode="r")
-hold = 192
+hold = z.hold
 val = torch.from_numpy(np.array(pro[:hold])).permute(0, 3, 1, 2).float() / 255
 g = torch.Generator().manual_seed(5)
 val_in = torch.cat([degrade(val[i : i + 32], g) for i in range(0, hold, 32)])
@@ -72,6 +76,10 @@ def loss_fn(y, t, aux):
     return point + 0.5 * area + 0.6 * edge + reg, point
 
 
+# the point loss already covers most factors; these make up for what an average over all pixels hides
+WEIGHT = dict(neutrals=1.0, excess=4.0, highlights=2.0, shadows=2.0, skin=0.15, sky=0.08, leaves=0.05, contrast=0.3, exposure=0.1)
+
+
 class Critic(nn.Module):
     """Judges tone and colour only: sees 96 px copies plus joint brightness/colour histograms."""
 
@@ -102,6 +110,8 @@ def evaluate(state=None):
         y = torch.cat(p)
         e = lambda a: (oklab(a) - oklab(val)).pow(2).sum(1).sqrt().mean().item() * 100
         r = e(y), e(val_in)
+        if z.factors:
+            print('  ' + ' '.join(f'{k} {v:.3f}' for k, v in card(net, val_in, val).items()), flush=True)
     net.train()
     if keep is not None:
         net.load_state_dict(keep)
@@ -125,6 +135,9 @@ for s in range(steps):
     x = degrade(t)
     y, aux = net(x)
     loss, point = loss_fn(y, t, aux)
+    if z.factors:
+        f = factors(y, t)
+        loss = loss + z.factors * sum(w * f[k].mean() for k, w in WEIGHT.items())
     if z.stage2:
         q = batch(snap, z.batch)
         fake, fa = net(q)

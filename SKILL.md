@@ -33,7 +33,8 @@ The automatic result is made for each photo separately and is the right default.
 | Instagram portrait, square, story | `--ratio 4:5`, `1:1`, `9:16`, with `--size 2048` |
 | brighter, warmer, less colour | `--set exposure=0.4`, `--set warmth=0.3`, `--set saturation=-0.3` |
 | lift shadows, save bright sky | `--set shadows=0.5`, `--set highlights=-0.5` |
-| keep it level / undo levelling | `--set angle=0` (degrees, -15 to 15) |
+| better composition, tighter framing | `--compose` (keeps the shape of the photo, never cuts the subject) |
+| undo levelling or building correction | `--set angle=0`, `--set upright=0` (degrees) |
 | for print or further editing | `--format png16` |
 | no original names in results | `--anonymous` |
 | before and after picture | `--compare` |

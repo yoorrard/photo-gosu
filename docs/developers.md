@@ -96,6 +96,8 @@ npm run test:web
 
 1. `prepare.py` 잘 찍은 사진과 막 찍은 사진을 작은 배열로 묶습니다.
 2. `train.py` 잘 찍은 사진을 `degrade.py`로 망가뜨린 뒤 되돌리는 법을 배웁니다. 현상 과정 전체가 미분 가능해서 신경망은 설정값만 배웁니다.
-3. `export.py` 결과를 `tone.gsu`, `basis.bin`으로 바꿉니다.
+3. `factors.py` 노출, 피부, 흰색, 채도 과잉처럼 [사진의 요소](aesthetics.md) 가운데 잴 수 있는 것을 하나씩 채점합니다. 여기서 드러난 약점을 `train.py --factors 1`로 다시 학습합니다. 새 모델은 이 표에서 뒤로 밀리는 요소가 없을 때만 바꿉니다.
+4. `export.py` 결과를 `tone.gsu`, `basis.bin`으로 바꿉니다.
+5. `collect.py`, `compose.py`, `export_compose.py` 공개 사진 수백만 장에서 완성도 높은 사진을 골라 구도 추천 모델(`frame.gsu`)을 학습합니다. 사진가가 정한 틀은 좋은 예, 같은 사진을 아무렇게나 자르거나 기울인 것은 나쁜 예입니다.
 
 사용 조건이 자유로운 사진만 쓰면 결과 모델도 자유롭게 배포할 수 있습니다.

@@ -405,6 +405,7 @@ async function setRatio(name, r) {
   const { gain, ...crop } = best;
   edit(crop, true);
   panel();
+  if (r < 0 && crop.cropX1 - crop.cropX0 > 0.995) tell(t('fine'));
 }
 box.addEventListener('pointerdown', (e) => {
   e.stopPropagation();
