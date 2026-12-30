@@ -175,6 +175,22 @@ test('suggested frames keep the asked shape, stay inside the photo and never los
   assert.throws(() => (full.close(), full.compose(NEUTRAL, 1)), { code: 'empty' });
 });
 
+test('a crop is cleaned and sharpened exactly like the same part of the whole photo', () => {
+  const W = 640, H = 480, px = new Uint8Array(W * H * 4).fill(255);
+  let seed = 7;
+  const r = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff - 0.5) * 44;
+  for (let i = 0; i < W * H; i++) for (let c = 0; c < 3; c++) px[i * 4 + c] = 128 + r();
+  g.openPixels(px, W, H);
+  assert.ok(g.facts.noise > 0.01);
+  const spread = (im, x0, y0, n) => {
+    let a = 0, b = 0;
+    for (let y = y0; y < y0 + n; y++) for (let x = x0; x < x0 + n; x++) { const v = pixel(im, x, y)[1]; a += v; b += v * v; }
+    return Math.sqrt(b / n / n - (a / n / n) ** 2);
+  };
+  const p = { ...NEUTRAL, denoise: 1 }, whole = spread(shot(p), 200, 150, 120), part = spread(shot({ ...p, cropX0: 0.25, cropY0: 0.25, cropX1: 0.6, cropY1: 0.6 }), 40, 30, 120);
+  assert.ok(whole < 8 && Math.abs(whole - part) < 0.6, `whole ${whole.toFixed(2)}, crop ${part.toFixed(2)}`);
+});
+
 test('command line writes new files and never overwrites', () => {
   const out = mkdtempSync(join(tmpdir(), 'gosu-'));
   try {

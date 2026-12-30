@@ -741,6 +741,7 @@ fn sample_view(sw: usize, sh: usize, v: &View, kx: f32, ky: f32, mut load: impl 
 /// Work that only depends on geometry, kept between renders so sliders stay responsive.
 pub struct Cut {
     key: [u32; 7],
+    shrink: f32, // photo pixels per pixel here, a crop alone does not change it
     img: Image,
     w: usize,
     h: usize,
@@ -784,7 +785,7 @@ fn cut(s: &Session, view: &View, key: [u32; 7]) -> Cut {
             grid[i * BINS + z] = g[i];
         }
     }
-    Cut { key, w: pw, h: ph, subject: place(&s.subject), depth: place(&s.depth), img, y, a, b, a2, b2, grid, clean: None, lens: None }
+    Cut { key, shrink: view.step().0.max(1.0), w: pw, h: ph, subject: place(&s.subject), depth: place(&s.depth), img, y, a, b, a2, b2, grid, clean: None, lens: None }
 }
 
 pub fn render(s: &mut Session, p: &P, edge: usize, deep: bool) -> Image {
@@ -812,7 +813,7 @@ pub fn render(s: &mut Session, p: &P, edge: usize, deep: bool) -> Image {
 
 fn render_cut(s: &Session, c: &mut Cut, p: &P, deep: bool) -> Image {
     let (w, h) = (c.img.w, c.img.h);
-    let shrink = (s.src.w.max(s.src.h) as f32 / w.max(h) as f32).max(1.0);
+    let shrink = c.shrink;
     let sigma = s.noise / shrink.min(4.0);
     let soft = if shrink > 1.3 { s.soft * 0.35 } else { s.soft };
     let look = color::LOOKS[(p.look as usize).min(color::LOOKS.len() - 1)];
