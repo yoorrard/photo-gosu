@@ -1,0 +1,29 @@
+name: Tests
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add wasm32-unknown-unknown
+      - run: cargo test --release --locked
+        working-directory: core
+      - run: cargo build --release --locked --target wasm32-unknown-unknown
+        working-directory: core
+  app:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm test
+      - run: mkdir -p /tmp/pw && cd /tmp/pw && npm init -y && npm i playwright@1.56 && npx playwright install --with-deps chromium
+      - run: node tests/web.mjs
+        env:
+          PLAYWRIGHT_FROM: /tmp/pw/

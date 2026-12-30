@@ -1,0 +1,100 @@
+# 개발자 안내
+
+## 구조
+
+```
+core/       Rust 엔진. 사진 해석, 신경망 실행, 현상, 저장
+web/        웹앱. 빌드 도구 없이 그대로 서비스할 수 있는 정적 파일
+web/core/   컴파일된 엔진(gosu.wasm), 모델, JavaScript 연결부(engine.js)
+cli/        명령줄 도구와 Node 연결부
+python/     Python 연결부
+training/   자동 보정 모델의 학습, 변환 코드
+tools/      빌드, 글꼴, 라이선스 도구
+tests/      시험
+```
+
+엔진은 하나입니다. 웹앱, 명령줄, Python이 같은 `gosu.wasm`을 쓰므로 같은 사진과 설정이면 결과도 바이트까지 같습니다. 이 모듈은 가져오는 함수가 하나도 없어서 네트워크, 파일, 시계에 접근할 수 없습니다.
+
+자동 보정 신경망은 가로세로 192픽셀로 줄인 사본을 보고 색온도, 색 변환표, 구역별 밝기 같은 **설정값만** 정합니다. 픽셀은 정해진 계산으로 현상하므로 없던 무늬가 생기지 않고, 큰 사진도 원래 해상도 그대로 처리합니다.
+
+## 브라우저에서 쓰기
+
+`web/core` 폴더를 사이트에 복사합니다. 계산이 길어지므로 Worker 안에서 실행하세요.
+
+```js
+import { Gosu } from './core/engine.js';
+
+const bytes = async (name) => new Uint8Array(await (await fetch(`./core/${name}`)).arrayBuffer());
+const [wasm, tone, basis, subject] = await Promise.all(['gosu.wasm', 'tone.gsu', 'basis.bin', 'subject.gsu'].map(bytes));
+const gosu = await Gosu.create({ wasm, tone, basis, subject });
+
+gosu.open(new Uint8Array(await file.arrayBuffer()));
+const preview = gosu.render(gosu.auto, { edge: 1200, format: 'rgba' }); // { data, width, height }
+const saved = gosu.render(gosu.auto, { format: 'jpeg', quality: 95 });
+gosu.close(); // 메모리에서 사진을 지웁니다
+```
+
+CSP를 쓰는 사이트라면 `script-src`에 `'wasm-unsafe-eval'`이 필요합니다.
+
+- `gosu.auto`는 이 사진에 권하는 설정이고 `NEUTRAL`은 아무것도 바꾸지 않는 설정입니다. 둘 다 같은 이름의 숫자를 담고 있어 원하는 값만 바꿔 넘기면 됩니다.
+- `look`은 0부터 8까지이며 순서는 `LOOKS`와 같습니다.
+- `gosu.facts`에는 크기, 노이즈, 기울기, 주인공 위치 같은 측정값이 있습니다.
+- `edge`는 결과의 긴 변입니다. 0이면 원래 크기입니다.
+- 형식은 `rgba`, `jpeg`, `png`, `png16`, `original`(보정 전 화면)입니다.
+- 실패하면 `GosuError`가 나고 `code`가 `unsupported`, `too-large`, `corrupt`, `color`, `encode`, `empty` 중 하나입니다.
+- 배경 흐림을 쓰려면 `depth.gsu`(24.6 MB)를 받아 `gosu.load(3, depth, 294, 294)`로 넣고 `blur`를 0보다 크게 줍니다.
+
+## Node와 Python
+
+```bash
+npm install github:yoorrard/photo-gosu
+```
+
+```js
+import { load } from 'photo-gosu/node';
+const gosu = await load({ lens: true }); // 배경 흐림을 쓰지 않으면 load()
+```
+
+Python은 저장소를 받은 뒤 `pip install wasmtime`만 하면 됩니다. 사용법은 [python/photo_gosu.py](../python/photo_gosu.py) 맨 위에 있습니다.
+
+## 배포하기
+
+**GitHub Pages**
+
+1. 저장소의 Settings → Pages에서 Source를 **GitHub Actions**로 고릅니다.
+2. Actions → **Publish web app** → **Run workflow**를 누릅니다.
+
+**Vercel, Netlify, Cloudflare Pages**는 저장소를 연결하고 게시할 폴더를 `web`으로 정하면 됩니다. 빌드 명령은 비워 둡니다. 보안 헤더는 `vercel.json`과 `web/_headers`에 들어 있습니다.
+
+서버가 하는 일은 파일을 내려 주는 것뿐입니다. 이용자가 늘어도 사진 처리 비용이 생기지 않습니다.
+
+## 고치고 시험하기
+
+JavaScript, CSS만 고칠 때는 Node만 있으면 됩니다. 엔진을 고치려면 Rust와 `wasm32-unknown-unknown` 대상이 필요합니다.
+
+```bash
+npm run build
+```
+
+```bash
+npm test
+```
+
+```bash
+npm run test:web
+```
+
+- `build`는 엔진을 컴파일해 `web/core`에 넣고, 오프라인 저장용 버전을 새로 찍고, 한 파일 버전 `web/photo-gosu.html`을 만듭니다. 웹 파일을 고친 뒤에는 `node tools/build.mjs --no-rust`를 꼭 실행하세요.
+- `test:web`은 [Playwright](https://playwright.dev)가 설치되어 있어야 합니다.
+- 화면 글을 바꿔 새로운 글자가 들어가면 `tools/font.py`로 글꼴을 다시 만듭니다.
+- `.gitignore`는 허용한 경로만 올립니다. 새 파일을 추가하면 이 목록에도 넣어 주세요. 개인 사진이 실수로 올라가는 일을 막기 위해서입니다.
+
+## 다시 학습하기
+
+`training/`의 순서는 다음과 같습니다.
+
+1. `prepare.py` 잘 찍은 사진과 막 찍은 사진을 작은 배열로 묶습니다.
+2. `train.py` 잘 찍은 사진을 `degrade.py`로 망가뜨린 뒤 되돌리는 법을 배웁니다. 현상 과정 전체가 미분 가능해서 신경망은 설정값만 배웁니다.
+3. `export.py` 결과를 `tone.gsu`, `basis.bin`으로 바꿉니다.
+
+사용 조건이 자유로운 사진만 쓰면 결과 모델도 자유롭게 배포할 수 있습니다.

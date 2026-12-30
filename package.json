@@ -1,0 +1,22 @@
+{
+  "name": "photo-gosu",
+  "version": "3.0.0",
+  "description": "Automatic photo developing that runs entirely on your own device. Web app, command line and embeddable engine.",
+  "license": "MIT",
+  "repository": "github:yoorrard/photo-gosu",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "bin": { "photo-gosu": "cli/gosu.mjs" },
+  "exports": {
+    ".": "./web/core/engine.js",
+    "./node": "./cli/node.mjs",
+    "./core/*": "./web/core/*"
+  },
+  "files": ["cli", "web/core", "LICENSE", "THIRD_PARTY.md"],
+  "scripts": {
+    "test": "node --test tests/core.test.mjs",
+    "test:web": "node tests/web.mjs",
+    "build": "node tools/build.mjs"
+  },
+  "keywords": ["photo", "photo-editor", "image-enhancement", "wasm", "offline", "privacy"]
+}

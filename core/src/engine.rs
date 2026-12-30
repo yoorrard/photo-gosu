@@ -1,0 +1,1018 @@
+//! Session state, analysis and the full-resolution renderer.
+//!
+//! Source photo -> `Frame` (rotated, cropped, resized) -> strips -> output.
+//! Decisions (network, masks, horizon) are taken once on small copies of the photo, so the
+//! preview and the export always agree.
+
+use crate::color::{self, bake, look_up};
+use crate::filters::*;
+use crate::io::{Image, Px};
+use crate::lens;
+use crate::nn::{Model, Tensor};
+use crate::P;
+
+pub const PROXY: usize = 1024;
+const NET: usize = 192;
+pub const BINS: usize = 8;
+pub const GRID: usize = 12;
+const LUT_N: usize = 17;
+const LUT_K: usize = 12;
+
+#[derive(Default)]
+pub struct Models {
+    pub tone: Option<Model>,
+    pub basis: Vec<f32>, // LUT_K * 3 * 17^3
+    pub subject: Option<Model>,
+    pub depth: Vec<(usize, usize, Model)>,
+}
+
+/// Three planes of encoded values.
+#[derive(Clone, Default)]
+pub struct Planes {
+    pub w: usize,
+    pub h: usize,
+    pub c: [Vec<f32>; 3],
+}
+
+#[derive(Clone, Default)]
+pub struct Decision {
+    pub wb: [f32; 3],
+    pub grid: Vec<f32>, // [bin][gy][gx] in stops
+    pub lut: Vec<f32>,  // [3][17][17][17]
+}
+
+pub struct Session {
+    pub src: Image,
+    pub proxy: Planes,
+    pub made: Decision,
+    pub noise: f32,
+    pub soft: f32,
+    pub angle: f32,
+    pub angle_trust: f32,
+    pub subject: Vec<f32>, // same size as proxy, empty when absent
+    pub subject_trust: f32,
+    pub depth: Vec<f32>, // same size as proxy, 0 far .. 1 near
+    pub clipped: f32,
+    pub mono: bool,
+    pub cut: [Option<Cut>; 3], // thumbnails, quick preview, full preview
+}
+
+pub fn reduce(im: &Image, edge: usize) -> Planes {
+    let k = (edge as f32 / im.w.max(im.h) as f32).min(1.0);
+    let (w, h) = (((im.w as f32 * k).round() as usize).max(1), ((im.h as f32 * k).round() as usize).max(1));
+    let (xs, ys) = (spans(im.w, w), spans(im.h, h));
+    let mut c = [vec![0f32; w * h], vec![0f32; w * h], vec![0f32; w * h]];
+    let mut line = [vec![0f32; im.w], vec![0f32; im.w], vec![0f32; im.w]];
+    let mut have = usize::MAX;
+    let mut small = [vec![0f32; w], vec![0f32; w], vec![0f32; w]];
+    for (oy, (y0, ws)) in ys.iter().enumerate() {
+        for (i, q) in ws.iter().enumerate() {
+            let y = y0 + i;
+            if have != y {
+                let [r, g, b] = &mut line;
+                im.row(y, r, g, b);
+                for (l, s) in line.iter().zip(small.iter_mut()) {
+                    for ((x0, wx), o) in xs.iter().zip(s.iter_mut()) {
+                        *o = wx.iter().zip(&l[*x0..]).map(|(a, b)| a * b).sum();
+                    }
+                }
+                have = y;
+            }
+            for (p, s) in c.iter_mut().zip(&small) {
+                p[oy * w..(oy + 1) * w].iter_mut().zip(s).for_each(|(o, v)| *o += q * v);
+            }
+        }
+    }
+    Planes { w, h, c }
+}
+
+impl Planes {
+    pub fn luma(&self) -> Vec<f32> {
+        let [r, g, b] = &self.c;
+        r.iter().zip(g).zip(b).map(|((r, g), b)| 0.2126 * r + 0.7152 * g + 0.0722 * b).collect()
+    }
+    pub fn resized(&self, w: usize, h: usize) -> Planes {
+        Planes { w, h, c: std::array::from_fn(|i| scale(&self.c[i], self.w, self.h, w, h)) }
+    }
+    fn tensor(&self, mean: [f32; 3], std: [f32; 3]) -> Tensor {
+        let mut data = Vec::with_capacity(self.w * self.h * 3);
+        for i in 0..3 {
+            data.extend(self.c[i].iter().map(|v| (v - mean[i]) / std[i]));
+        }
+        Tensor { shape: vec![1, 3, self.h, self.w], data }
+    }
+}
+
+fn stats(p: &Planes) -> Tensor {
+    let y = p.luma();
+    let n = y.len() as f32;
+    let mut h = vec![0f32; 24];
+    for v in &y {
+        let x = v.clamp(0.0, 1.0) * 23.0;
+        let i = (x as usize).min(22);
+        h[i] += 1.0 - (x - i as f32);
+        h[i + 1] += x - i as f32;
+    }
+    let mut data: Vec<f32> = h.iter().map(|v| v * 4.0 / n).collect();
+    data.extend(p.c.iter().map(|c| c.iter().sum::<f32>() / n));
+    data.extend(p.c.iter().map(|c| c.iter().map(|v| v * (1.0 - v)).sum::<f32>() / n));
+    Tensor { shape: vec![1, 30], data }
+}
+
+pub fn decide(m: &Models, p: &Planes) -> Decision {
+    let mut d = Decision { wb: [0.0; 3], grid: vec![0.0; BINS * GRID * GRID], lut: vec![0.0; 3 * LUT_N * LUT_N * LUT_N] };
+    let Some(net) = &m.tone else { return d };
+    let s = p.resized(NET, NET);
+    let out = net.run(vec![s.tensor([0.45; 3], [0.25; 3]), stats(&s)]);
+    let (h, loc) = (&out[0].data, &out[1].data);
+    for i in 0..3 {
+        d.wb[i] = 0.6 * h[i].tanh();
+    }
+    let cell = LUT_N * LUT_N * LUT_N * 3;
+    if m.basis.len() == cell * LUT_K {
+        for k in 0..LUT_K {
+            let q = h[3 + k];
+            d.lut.iter_mut().zip(&m.basis[k * cell..(k + 1) * cell]).for_each(|(o, v)| *o += q * v);
+        }
+    }
+    for b in 0..BINS {
+        let g = h[3 + LUT_K + b];
+        for i in 0..GRID * GRID {
+            d.grid[b * GRID * GRID + i] = 2.6 * ((g + loc[b * GRID * GRID + i]) / 2.6).tanh();
+        }
+    }
+    d
+}
+
+/// Noise deviation of encoded luma from the quietest textured-free patches, at source scale.
+pub fn noise(im: &Image) -> f32 {
+    const T: usize = 48;
+    if im.w < T + 2 || im.h < T + 2 {
+        return 0.0;
+    }
+    let (nx, ny) = ((im.w / T).min(22), (im.h / T).min(16));
+    let mut est = Vec::new();
+    let mut rows = [vec![0f32; im.w], vec![0f32; im.w], vec![0f32; im.w]];
+    for j in 0..ny {
+        let y0 = (im.h - T) * j / ny.max(2).saturating_sub(1).max(1);
+        let y0 = y0.min(im.h - T);
+        let mut strip = vec![0f32; im.w * T];
+        for y in 0..T {
+            let [r, g, b] = &mut rows;
+            im.row(y0 + y, r, g, b);
+            for x in 0..im.w {
+                strip[y * im.w + x] = 0.2126 * r[x] + 0.7152 * g[x] + 0.0722 * b[x];
+            }
+        }
+        for i in 0..nx {
+            let x0 = ((im.w - T) * i / (nx - 1).max(1)).min(im.w - T);
+            let at = |x: usize, y: usize| strip[y * im.w + x0 + x];
+            let mut m = 0f32;
+            for y in 0..T {
+                for x in 0..T {
+                    m += at(x, y);
+                }
+            }
+            m /= (T * T) as f32;
+            if !(0.06..0.93).contains(&m) {
+                continue;
+            }
+            // low-frequency structure in the patch, measured on 6 px means
+            let mut lo = f32::MAX;
+            let mut hi = f32::MIN;
+            for by in 0..T / 6 {
+                for bx in 0..T / 6 {
+                    let mut s = 0.0;
+                    for y in 0..6 {
+                        for x in 0..6 {
+                            s += at(bx * 6 + x, by * 6 + y);
+                        }
+                    }
+                    lo = lo.min(s / 36.0);
+                    hi = hi.max(s / 36.0);
+                }
+            }
+            let mut v = Vec::with_capacity(T * T);
+            for y in 1..T - 1 {
+                for x in 1..T - 1 {
+                    let d = at(x - 1, y - 1) - 2.0 * at(x, y - 1) + at(x + 1, y - 1) - 2.0 * at(x - 1, y) + 4.0 * at(x, y)
+                        - 2.0 * at(x + 1, y)
+                        + at(x - 1, y + 1)
+                        - 2.0 * at(x, y + 1)
+                        + at(x + 1, y + 1);
+                    v.push(d.abs());
+                }
+            }
+            let mid = v.len() / 2;
+            v.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
+            // MAD of the Laplacian-difference mask, whose gain on white noise is 6
+            est.push((hi - lo, v[mid] * 1.4826 / 6.0));
+        }
+    }
+    if est.len() < 4 {
+        return 0.0;
+    }
+    est.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut q: Vec<f32> = est[..(est.len() / 4).max(3)].iter().map(|e| e.1).collect();
+    q.sort_by(|a, b| a.total_cmp(b));
+    q[q.len() / 2].min(0.12)
+}
+
+/// 0 = crisp at pixel level, 1 = clearly soft. Ratio of fine to medium detail on real edges.
+pub fn softness(im: &Image) -> f32 {
+    const T: usize = 128;
+    if im.w < T || im.h < T {
+        return 0.5;
+    }
+    let mut r = Vec::new();
+    let mut l = [vec![0f32; im.w], vec![0f32; im.w], vec![0f32; im.w]];
+    for j in 0..5 {
+        let y0 = (im.h - T) * j / 4;
+        let mut strip = vec![0f32; im.w * T];
+        for y in 0..T {
+            let [a, b, c] = &mut l;
+            im.row(y0 + y, a, b, c);
+            for x in 0..im.w {
+                strip[y * im.w + x] = 0.2126 * a[x] + 0.7152 * b[x] + 0.0722 * c[x];
+            }
+        }
+        for i in 0..6 {
+            let x0 = (im.w - T) * i / 5;
+            let t: Vec<f32> = (0..T).flat_map(|y| strip[y * im.w + x0..y * im.w + x0 + T].to_vec()).collect();
+            let g1 = binomial(&t, T, T);
+            let mut g2 = g1.clone();
+            for _ in 0..5 {
+                g2 = binomial(&g2, T, T);
+            }
+            let (mut a, mut b, mut n) = (0f32, 0f32, 0);
+            for k in 0..T * T {
+                let m = (t[k] - g2[k]).abs();
+                if m > 0.05 {
+                    a += (t[k] - g1[k]).abs();
+                    b += m;
+                    n += 1;
+                }
+            }
+            if n > 120 {
+                r.push(a / b);
+            }
+        }
+    }
+    if r.len() < 3 {
+        return 0.5;
+    }
+    r.sort_by(|a, b| a.total_cmp(b));
+    // the sharpest third of the patches tells what the lens and focus delivered
+    1.0 - smooth(r[r.len() * 2 / 3], 0.12, 0.42)
+}
+
+/// Dominant tilt from long, consistent, nearly level or upright edges. Returns (degrees, trust 0..1).
+pub fn horizon(p: &Planes) -> (f32, f32) {
+    let k = 480.0 / p.w.max(p.h) as f32;
+    let (w, h) = ((p.w as f32 * k) as usize, (p.h as f32 * k) as usize);
+    if w < 64 || h < 64 {
+        return (0.0, 0.0);
+    }
+    let l = blur(&scale(&p.luma(), p.w, p.h, w, h), w, h, 1.0);
+    let mut pts: [Vec<(f32, f32, f32)>; 2] = [Vec::new(), Vec::new()];
+    // Sub-pixel jitter: without it every edge sits on whole rows and 0 degrees always wins.
+    let mut seed = 0x2545_f491u32;
+    let mut jit = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        (seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5
+    };
+    for y in 2..h - 2 {
+        for x in 2..w - 2 {
+            let gx = l[y * w + x + 1] - l[y * w + x - 1];
+            let gy = l[(y + 1) * w + x] - l[(y - 1) * w + x];
+            let m = (gx * gx + gy * gy).sqrt();
+            if m < 0.035 {
+                continue;
+            }
+            let (px, py) = (x as f32 - w as f32 / 2.0 + jit(), y as f32 - h as f32 / 2.0 + jit());
+            if gx.abs() < 0.22 * gy.abs() {
+                pts[0].push((px, py, m.min(0.2)));
+            } else if gy.abs() < 0.22 * gx.abs() {
+                pts[1].push((py, -px, m.min(0.2)));
+            }
+        }
+    }
+    let mut best = (0.0, 0.0);
+    let mut found: Vec<(f32, f32)> = Vec::new();
+    for (axis, q) in pts.iter().enumerate() {
+        if q.len() < 200 {
+            continue;
+        }
+        let q: Vec<_> = if q.len() > 9000 { q.iter().step_by(q.len() / 9000 + 1).cloned().collect() } else { q.clone() };
+        let r = (w + h) as f32;
+        let bins = (r * 2.0) as usize + 4;
+        let total: f32 = q.iter().map(|t| t.2).sum();
+        let score = |deg: f32| {
+            let (s, c) = deg.to_radians().sin_cos();
+            let mut acc = vec![0f32; bins];
+            for &(u, v, m) in &q {
+                let d = v * c - u * s + r;
+                let i = d as usize;
+                let f = d - i as f32;
+                acc[i] += m * (1.0 - f);
+                acc[i + 1] += m * f;
+            }
+            acc.iter().map(|a| a * a).sum::<f32>() / (total * total)
+        };
+        let curve: Vec<f32> = (-40..=40).map(|i| score(i as f32 * 0.25)).collect();
+        let (i, top) = curve.iter().cloned().enumerate().fold((0, 0.0), |a, b| if b.1 > a.1 { b } else { a });
+        let mut sorted = curve.clone();
+        sorted.sort_by(|a, b| a.total_cmp(b));
+        let med = sorted[sorted.len() / 2];
+        if i == 0 || i == 80 {
+            continue;
+        }
+        let (a, b, c) = (curve[i - 1], curve[i], curve[i + 1]);
+        let off = 0.5 * (a - c) / (a - 2.0 * b + c).min(-1e-9);
+        let deg = (i as f32 - 40.0 + off.clamp(-0.5, 0.5)) * 0.25;
+        let trust = smooth(top / med, 1.35, 2.6) * smooth(top, 0.012, 0.035);
+        found.push((deg, trust));
+        let _ = axis;
+        if trust > best.1 {
+            best = (deg, trust);
+        }
+    }
+    if found.len() == 2 {
+        let agree = (found[0].0 - found[1].0).abs();
+        if agree < 0.7 && found[0].1.min(found[1].1) > 0.15 {
+            let (a, b) = (found[0], found[1]);
+            let d = (a.0 * a.1 + b.0 * b.1) / (a.1 + b.1);
+            return (d, (a.1 + b.1).min(1.0));
+        }
+        // Level and upright structure disagree: most likely perspective, not a tilted camera.
+        if agree > 1.5 && found[0].1.min(found[1].1) > 0.3 {
+            return (best.0, best.1 * 0.3);
+        }
+    }
+    best
+}
+
+impl Session {
+    pub fn open(src: Image, m: &Models) -> Session {
+        let proxy = reduce(&src, PROXY);
+        let made = decide(m, &proxy);
+        let (mut hot, mut col) = (0usize, 0f32);
+        let [r, g, b] = &proxy.c;
+        for i in 0..r.len() {
+            hot += (r[i].min(g[i]).min(b[i]) > 0.985) as usize;
+            col += r[i].max(g[i]).max(b[i]) - r[i].min(g[i]).min(b[i]);
+        }
+        let n = r.len() as f32;
+        let (angle, angle_trust) = horizon(&proxy);
+        let mut s = Session {
+            noise: noise(&src),
+            soft: softness(&src),
+            made,
+            angle,
+            angle_trust,
+            subject: Vec::new(),
+            subject_trust: 0.0,
+            depth: Vec::new(),
+            clipped: hot as f32 / n,
+            mono: col / n < 0.006,
+            cut: [None, None, None],
+            src,
+            proxy,
+        };
+        s.find_subject(m);
+        s
+    }
+
+    fn find_subject(&mut self, m: &Models) {
+        let Some(net) = &m.subject else { return };
+        const S: usize = 320;
+        let t = self.proxy.resized(S, S);
+        let top = t.c.iter().flatten().cloned().fold(1e-3, f32::max);
+        let norm = Planes { w: S, h: S, c: std::array::from_fn(|i| t.c[i].iter().map(|v| v / top).collect()) };
+        let out = net.run(vec![norm.tensor([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])]);
+        let mask = &out[0].data;
+        let (lo, hi) = mask.iter().fold((f32::MAX, f32::MIN), |a, &v| (a.0.min(v), a.1.max(v)));
+        let n = mask.len() as f32;
+        let area = mask.iter().sum::<f32>() / n;
+        // how decided the map is: pixels near 0 or 1 versus hesitation in between
+        let sure = 1.0 - mask.iter().map(|v| 4.0 * v * (1.0 - v)).sum::<f32>() / n / (4.0 * area * (1.0 - area)).max(0.05);
+        self.subject_trust = (smooth(hi, 0.55, 0.92) * smooth(sure, 0.25, 0.75) * smooth(area, 0.008, 0.03) * (1.0 - smooth(area, 0.62, 0.85))).clamp(0.0, 1.0);
+        let m: Vec<f32> = mask.iter().map(|v| (v - lo) / (hi - lo).max(1e-3)).collect();
+        let (w, h) = (self.proxy.w, self.proxy.h);
+        self.subject = snap(&m, &t.luma(), S, S, &self.proxy.luma(), w, h, 0.07);
+    }
+
+    pub fn find_depth(&mut self, m: &Models) -> bool {
+        if !self.depth.is_empty() {
+            return true;
+        }
+        let ar = self.proxy.w as f32 / self.proxy.h as f32;
+        let Some((w, h, net)) = m.depth.iter().min_by(|a, b| {
+            let f = |t: &&(usize, usize, Model)| (t.0 as f32 / t.1 as f32 / ar).ln().abs();
+            f(a).total_cmp(&f(b))
+        }) else {
+            return false;
+        };
+        let t = self.proxy.resized(*w, *h);
+        let out = net.run(vec![t.tensor([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])]);
+        let mut v = out[0].data.clone();
+        let mut q = v.clone();
+        q.sort_by(|a, b| a.total_cmp(b));
+        let (lo, hi) = (q[q.len() / 200], q[q.len() - 1 - q.len() / 200]);
+        v.iter_mut().for_each(|x| *x = ((*x - lo) / (hi - lo).max(1e-4)).clamp(0.0, 1.0));
+        let (pw, ph) = (self.proxy.w, self.proxy.h);
+        self.depth = snap(&v, &t.luma(), *w, *h, &self.proxy.luma(), pw, ph, 0.07);
+        true
+    }
+
+    /// Centre of what the photo is about, in 0..1 coordinates.
+    pub fn focus(&self) -> (f32, f32) {
+        let (w, h) = (self.proxy.w, self.proxy.h);
+        if self.subject.is_empty() || self.subject_trust < 0.2 {
+            return (0.5, 0.5);
+        }
+        let (mut s, mut sx, mut sy) = (1e-6f32, 0f32, 0f32);
+        for y in 0..h {
+            for x in 0..w {
+                let v = self.subject[y * w + x];
+                let v = v * v;
+                s += v;
+                sx += v * x as f32;
+                sy += v * y as f32;
+            }
+        }
+        (sx / s / w as f32, sy / s / h as f32)
+    }
+}
+
+/// Mapping from output pixels back to the source photo.
+#[derive(Clone, Copy)]
+pub struct View {
+    pub w: usize,
+    pub h: usize,
+    ox: f32,
+    oy: f32,
+    xx: f32,
+    xy: f32,
+    yx: f32,
+    yy: f32,
+    plain: bool,
+}
+
+impl View {
+    pub fn new(sw: usize, sh: usize, p: &P, edge: usize) -> View {
+        let (w, h) = (sw as f32, sh as f32);
+        let t = p.angle.clamp(-15.0, 15.0).to_radians();
+        let (s, c) = t.sin_cos();
+        // largest frame of the same shape that stays inside the rotated photo
+        let k = (1.0 / (c + s.abs() * h / w)).min(1.0 / (c + s.abs() * w / h));
+        let (fw, fh) = (w * k, h * k);
+        let cl = |v: f32| v.clamp(0.0, 1.0);
+        let (x0, y0, x1, y1) = (cl(p.crop[0]), cl(p.crop[1]), cl(p.crop[2]), cl(p.crop[3]));
+        let (x1, y1) = (x1.max(x0 + 0.02), y1.max(y0 + 0.02));
+        let (cw, ch) = (fw * (x1 - x0), fh * (y1 - y0));
+        let z = if edge == 0 { 1.0 } else { (edge as f32 / cw.max(ch)).min(1.0) };
+        let (ow, oh) = ((cw * z).round().max(1.0), (ch * z).round().max(1.0));
+        let (dx, dy) = (cw / ow, ch / oh);
+        let (cx, cy) = (((x0 + x1) / 2.0 - 0.5) * fw, ((y0 + y1) / 2.0 - 0.5) * fh);
+        let (mx, my) = (w / 2.0 + cx * c - cy * s, h / 2.0 + cx * s + cy * c);
+        View {
+            w: ow as usize,
+            h: oh as usize,
+            ox: mx - (ow / 2.0 - 0.5) * dx * c + (oh / 2.0 - 0.5) * dy * s,
+            oy: my - (ow / 2.0 - 0.5) * dx * s - (oh / 2.0 - 0.5) * dy * c,
+            xx: dx * c,
+            xy: -dy * s,
+            yx: dx * s,
+            yy: dy * c,
+            plain: t == 0.0 && z == 1.0 && x0 == 0.0 && y0 == 0.0 && x1 == 1.0 && y1 == 1.0,
+        }
+    }
+    /// Pixel centre in source pixel-centre coordinates + 0.5
+    pub fn at(&self, x: f32, y: f32) -> (f32, f32) {
+        (self.ox + self.xx * x + self.xy * y, self.oy + self.yx * x + self.yy * y)
+    }
+}
+
+/// Resample a proxy-sized plane into a view-shaped plane of size ow x oh.
+fn remap(p: &[f32], pw: usize, ph: usize, sw: usize, sh: usize, v: &View, ow: usize, oh: usize) -> Vec<f32> {
+    let mut out = Vec::with_capacity(ow * oh);
+    let (kx, ky) = (pw as f32 / sw as f32, ph as f32 / sh as f32);
+    let (gx, gy) = (v.w as f32 / ow as f32, v.h as f32 / oh as f32);
+    for y in 0..oh {
+        for x in 0..ow {
+            let (sx, sy) = v.at((x as f32 + 0.5) * gx - 0.5, (y as f32 + 0.5) * gy - 0.5);
+            out.push(bilinear(p, pw, ph, sx * kx - 0.5, sy * ky - 0.5));
+        }
+    }
+    out
+}
+
+pub fn bilinear(p: &[f32], w: usize, h: usize, x: f32, y: f32) -> f32 {
+    let (x, y) = (x.clamp(0.0, (w - 1) as f32), y.clamp(0.0, (h - 1) as f32));
+    let (i, j) = (x as usize, y as usize);
+    let (i1, j1) = ((i + 1).min(w - 1), (j + 1).min(h - 1));
+    let (u, v) = (x - i as f32, y - j as f32);
+    let a = p[j * w + i] + (p[j * w + i1] - p[j * w + i]) * u;
+    let b = p[j1 * w + i] + (p[j1 * w + i1] - p[j1 * w + i]) * u;
+    a + (b - a) * v
+}
+
+/// Photo cut to the requested geometry, 16 bit when resampled.
+pub fn reframe(src: &Image, v: &View) -> Image {
+    if v.plain {
+        return src.clone();
+    }
+    let shrink = (v.xx * v.xx + v.yx * v.yx).sqrt();
+    // Reduce first when the output is much smaller, then rotate on the smaller copy.
+    if shrink > 1.35 || v.yx != 0.0 && shrink > 1.05 {
+        let edge = ((src.w.max(src.h) as f32 / shrink).round() as usize).max(1);
+        let p = reduce(src, edge);
+        let (kx, ky) = (p.w as f32 / src.w as f32, p.h as f32 / src.h as f32);
+        return sample_view(p.w, p.h, v, kx, ky, |y, o| (0..3).for_each(|i| o[i].copy_from_slice(&p.c[i][y * p.w..(y + 1) * p.w])));
+    }
+    sample_view(src.w, src.h, v, 1.0, 1.0, |y, o| {
+        let [r, g, b] = o;
+        src.row(y, r, g, b)
+    })
+}
+
+fn cubic(t: f32) -> [f32; 4] {
+    // Mitchell-like kernel (B=0.1, C=0.45): crisp without visible ringing
+    let (b, c) = (0.1f32, 0.45f32);
+    let near = |x: f32| ((12.0 - 9.0 * b - 6.0 * c) * x * x * x + (-18.0 + 12.0 * b + 6.0 * c) * x * x + (6.0 - 2.0 * b)) / 6.0;
+    let far = |x: f32| ((-b - 6.0 * c) * x * x * x + (6.0 * b + 30.0 * c) * x * x + (-12.0 * b - 48.0 * c) * x + (8.0 * b + 24.0 * c)) / 6.0;
+    [far(1.0 + t), near(t), near(1.0 - t), far(2.0 - t)]
+}
+
+fn sample_view(sw: usize, sh: usize, v: &View, kx: f32, ky: f32, mut load: impl FnMut(usize, &mut [Vec<f32>; 3])) -> Image {
+    let mut out = Vec::with_capacity(v.w * v.h * 3);
+    // consecutive source rows; the window only ever moves down
+    let mut cache: std::collections::VecDeque<[Vec<f32>; 3]> = Default::default();
+    let mut first = 0;
+    for y in 0..v.h {
+        // rows of the source needed for this output row
+        let (_, a) = v.at(0.0, y as f32);
+        let (_, b) = v.at((v.w - 1) as f32, y as f32);
+        let lo = ((a.min(b) * ky - 0.5).floor() as isize - 1).max(0) as usize;
+        let hi = ((a.max(b) * ky - 0.5).floor() as isize + 2).clamp(0, sh as isize - 1) as usize;
+        while first < lo && !cache.is_empty() {
+            cache.pop_front();
+            first += 1;
+        }
+        if cache.is_empty() {
+            first = lo;
+        }
+        while first + cache.len() <= hi {
+            let mut row = [vec![0f32; sw], vec![0f32; sw], vec![0f32; sw]];
+            load(first + cache.len(), &mut row);
+            cache.push_back(row);
+        }
+        for x in 0..v.w {
+            let (sx, sy) = v.at(x as f32, y as f32);
+            let (sx, sy) = (sx * kx - 0.5, sy * ky - 0.5);
+            let (ix, iy) = (sx.floor(), sy.floor());
+            let (wx, wy) = (cubic(sx - ix), cubic(sy - iy));
+            let mut c = [0f32; 3];
+            for (j, qy) in wy.iter().enumerate() {
+                let r = (iy as isize + j as isize - 1).clamp(lo as isize, hi as isize) as usize;
+                let row = &cache[r - first];
+                for (i, qx) in wx.iter().enumerate() {
+                    let q = qx * qy;
+                    let k = (ix as isize + i as isize - 1).clamp(0, sw as isize - 1) as usize;
+                    for t in 0..3 {
+                        c[t] += q * row[t][k];
+                    }
+                }
+            }
+            out.extend(c.iter().map(|v| (v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16));
+        }
+    }
+    Image { w: v.w, h: v.h, px: Px::U16(out) }
+}
+
+/// Work that only depends on geometry, kept between renders so sliders stay responsive.
+pub struct Cut {
+    key: [u32; 6],
+    img: Image,
+    w: usize,
+    h: usize,
+    y: Vec<f32>,
+    a: Vec<f32>,
+    b: Vec<f32>,
+    a2: Vec<f32>,
+    b2: Vec<f32>,
+    subject: Vec<f32>,
+    depth: Vec<f32>,
+    grid: Vec<f32>, // [gy][gx][bin]
+    clean: Option<([u32; 2], Vec<Slab>)>,
+    lens: Option<([u32; 3], Option<lens::Layer>)>,
+}
+
+struct Maps<'a> {
+    cut: &'a Cut,
+    ev: Vec<f32>,
+    bg: Option<lens::Layer>,
+}
+
+const SLAB: usize = 192;
+const EDGE: usize = 16;
+const KNEE: f32 = 0.86;
+
+fn cut(s: &Session, view: &View, key: [u32; 6]) -> Cut {
+    let img = reframe(&s.src, view);
+    let proxy = if view.plain { s.proxy.clone() } else { reduce(&img, PROXY) };
+    let y = proxy.luma();
+    let (pw, ph) = (proxy.w, proxy.h);
+    let r = |f: f32| (((pw as f32 * f).round() as usize).max(1), ((ph as f32 * f).round() as usize).max(1));
+    let (rx, ry) = r(12.0 / 256.0);
+    let (a, b) = guided(&y, pw, ph, rx, ry, 0.008);
+    let q = (pw.max(ph) as f32 * 0.010).round().max(1.0) as usize;
+    let (a2, b2) = guided(&y, pw, ph, q, q, 0.0025);
+    let place = |v: &[f32]| if v.is_empty() { Vec::new() } else { remap(v, s.proxy.w, s.proxy.h, s.src.w, s.src.h, view, pw, ph) };
+    let mut grid = vec![0f32; GRID * GRID * BINS];
+    for z in 0..BINS {
+        let g = remap(&s.made.grid[z * GRID * GRID..(z + 1) * GRID * GRID], GRID, GRID, s.src.w, s.src.h, view, GRID, GRID);
+        for i in 0..GRID * GRID {
+            grid[i * BINS + z] = g[i];
+        }
+    }
+    Cut { key, w: pw, h: ph, subject: place(&s.subject), depth: place(&s.depth), img, y, a, b, a2, b2, grid, clean: None, lens: None }
+}
+
+pub fn render(s: &mut Session, p: &P, edge: usize, deep: bool) -> Image {
+    let view = View::new(s.src.w, s.src.h, p, edge);
+    let key = [
+        p.angle.to_bits(), p.crop[0].to_bits(), p.crop[1].to_bits(), p.crop[2].to_bits(), p.crop[3].to_bits(),
+        (edge as u32) << 1 | !s.depth.is_empty() as u32,
+    ];
+    let slot = match edge {
+        1..=400 => 0,
+        401..=1000 => 1,
+        _ => 2,
+    };
+    let mut c = match s.cut[slot].take() {
+        Some(c) if c.key == key => c,
+        _ => cut(s, &view, key),
+    };
+    let im = render_cut(s, &mut c, p, deep);
+    // keeping a full-size copy would double the memory held after an export
+    if edge != 0 {
+        s.cut[slot] = Some(c);
+    }
+    im
+}
+
+fn render_cut(s: &Session, c: &mut Cut, p: &P, deep: bool) -> Image {
+    let (w, h) = (c.img.w, c.img.h);
+    let shrink = (s.src.w.max(s.src.h) as f32 / w.max(h) as f32).max(1.0);
+    let sigma = s.noise / shrink.min(4.0);
+    let soft = if shrink > 1.3 { s.soft * 0.35 } else { s.soft };
+    let look = color::LOOKS[(p.look as usize).min(color::LOOKS.len() - 1)];
+    let grain = (p.grain + look.grain * p.look_amount).clamp(0.0, 1.0);
+    let table = bake(Some(&s.made.lut), LUT_N, p);
+
+    // previews keep their cleaned strips, exports process and drop one strip at a time
+    let keep = w * h <= 4_000_000;
+    let tag = [p.denoise.to_bits(), p.sharpen.to_bits()];
+    let mut strips = match c.clean.take() {
+        Some((t, v)) if t == tag => v,
+        _ => Vec::new(),
+    };
+    let ready = !strips.is_empty();
+    let ev = light(p, s, &c.subject, &c.y, c.w, c.h);
+    let bg = if p.blur > 0.0 && (!c.depth.is_empty() || !c.subject.is_empty()) {
+        let tag = [p.blur.to_bits(), p.focus[0].to_bits(), p.focus[1].to_bits()];
+        match c.lens.take() {
+            Some((t, v)) if t == tag => v,
+            _ => lens::defocus(&c.img, &c.depth, &c.subject, s.subject_trust, c.w, c.h, p),
+        }
+    } else {
+        None
+    };
+    let maps = Maps { cut: c, ev, bg };
+    let mut o8: Vec<u8> = Vec::new();
+    let mut o16: Vec<u16> = Vec::new();
+    if deep { o16.reserve_exact(w * h * 3) } else { o8.reserve_exact(w * h * 3) }
+    let tile = if grain > 0.0 { grain_tile() } else { Vec::new() };
+    let mut y0 = 0;
+    while y0 < h {
+        let y1 = (y0 + SLAB).min(h);
+        let (t0, t1) = (y0.saturating_sub(EDGE), (y1 + EDGE).min(h));
+        if !ready {
+            let mut slab = load(&maps.cut.img, t0, t1);
+            denoise(&mut slab, w, t1 - t0, sigma, p.denoise);
+            sharpen(&mut slab, w, t1 - t0, sigma, soft, p.sharpen, shrink);
+            if !keep {
+                strips.clear();
+            }
+            strips.push(slab);
+        }
+        let slab = if keep { &strips[y0 / SLAB] } else { &strips[0] };
+        develop(slab, w, h, t0, y0, y1, &maps, &table, s, p, |x, yy, c| {
+            let mut c = c;
+            if grain > 0.0 {
+                let z = 2400.0 / w.max(h) as f32;
+                let l = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+                let n = grain_at(&tile, x as f32 * z.max(0.35), yy as f32 * z.max(0.35)) * grain * 0.075 * (0.25 + 3.0 * l * (1.0 - l));
+                c = c.map(|v| v + n);
+            }
+            if deep {
+                o16.extend(c.iter().map(|v| (v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16));
+            } else {
+                // triangular dither hides banding in skies
+                let d = dither(x, yy);
+                o8.extend(c.iter().map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5 + d).clamp(0.0, 255.0) as u8));
+            }
+        });
+        y0 = y1;
+    }
+    let bg = maps.bg;
+    if keep {
+        c.clean = Some((tag, strips));
+        c.lens = Some(([p.blur.to_bits(), p.focus[0].to_bits(), p.focus[1].to_bits()], bg));
+    }
+    Image { w, h, px: if deep { Px::U16(o16) } else { Px::U8(o8) } }
+}
+
+fn dither(x: usize, y: usize) -> f32 {
+    // interleaved gradient noise, remapped to a triangle of +-0.5
+    let n = (52.982_918 * ((0.067_110_56 * x as f32 + 0.005_837_15 * y as f32).fract())).fract();
+    let t = 2.0 * n - 1.0;
+    0.5 * t.signum() * (1.0 - (1.0 - t.abs()).max(0.0).sqrt())
+}
+
+const TILE: usize = 256;
+fn grain_tile() -> Vec<f32> {
+    let mut s = 0x9e37_79b9_7f4a_7c15u64;
+    let mut u = || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        (s >> 40) as f32 / (1u64 << 24) as f32
+    };
+    let raw: Vec<f32> = (0..TILE * TILE).map(|_| u() + u() + u() + u() - 2.0).collect();
+    let mut t = vec![0f32; TILE * TILE];
+    for y in 0..TILE {
+        for x in 0..TILE {
+            let at = |i: usize, j: usize| raw[(j % TILE) * TILE + i % TILE];
+            let (l, r, a, b) = (x + TILE - 1, x + 1, y + TILE - 1, y + 1);
+            t[y * TILE + x] = 0.75 * at(x, y) + 0.22 * (at(l, y) + at(r, y) + at(x, a) + at(x, b));
+        }
+    }
+    t
+}
+fn grain_at(t: &[f32], x: f32, y: f32) -> f32 {
+    let (i, j) = (x as usize, y as usize);
+    let (u, v) = (x - i as f32, y - j as f32);
+    let at = |i: usize, j: usize| t[(j % TILE) * TILE + i % TILE];
+    let a = at(i, j) + (at(i + 1, j) - at(i, j)) * u;
+    let b = at(i, j + 1) + (at(i + 1, j + 1) - at(i, j + 1)) * u;
+    a + (b - a) * v
+}
+
+/// Light direction a retoucher would add: lift the subject, quiet the surroundings, hold the corners.
+fn light(p: &P, s: &Session, subject: &[f32], y: &[f32], w: usize, h: usize) -> Vec<f32> {
+    let look = color::LOOKS[(p.look as usize).min(color::LOOKS.len() - 1)];
+    let mut ev = vec![0f32; w * h];
+    let (mut fx, mut fy) = (0.5f32, 0.5f32);
+    let strength = p.subject * s.subject_trust;
+    if !subject.is_empty() && s.subject_trust > 0.05 {
+        let (mut n, mut m, mut on, mut off, mut sx, mut sy) = (1e-6f32, 1e-6f32, 0f32, 0f32, 0f32, 0f32);
+        for j in 0..h {
+            for i in 0..w {
+                let k = j * w + i;
+                let q = subject[k];
+                n += q;
+                m += 1.0 - q;
+                on += q * y[k];
+                off += (1.0 - q) * y[k];
+                sx += q * i as f32;
+                sy += q * j as f32;
+            }
+        }
+        let (on, off) = (on / n, off / m);
+        let t = s.subject_trust;
+        fx += (sx / n / w as f32 - 0.5) * 0.8 * t;
+        fy += (sy / n / h as f32 - 0.5) * 0.8 * t;
+        if strength > 0.0 {
+            // a dark subject on a bright ground needs light, a bright one only a calmer ground
+            let lift = 0.16 + 0.55 * smooth(off - on, 0.02, 0.36);
+            let lift = lift * (1.0 - smooth(on, 0.58, 0.80));
+            let calm = 0.20 + 0.18 * smooth(off, 0.45, 0.8);
+            let wide = blur(subject, w, h, w.max(h) as f32 * 0.035);
+            for k in 0..w * h {
+                let q = 0.55 * subject[k] + 0.45 * wide[k];
+                ev[k] += strength * (lift * q - calm * (1.0 - wide[k]) * smooth(y[k], 0.05, 0.4));
+            }
+        }
+    }
+    let v = p.vignette + look.vignette * p.look_amount;
+    if v != 0.0 {
+        let (cx, cy) = (fx * w as f32, fy * h as f32);
+        let d = 1.0 / (0.5 * ((w * w + h * h) as f32).sqrt());
+        for j in 0..h {
+            for i in 0..w {
+                let r = (((i as f32 - cx) * d).powi(2) + ((j as f32 - cy) * d).powi(2)).sqrt();
+                ev[j * w + i] -= v * 1.15 * smooth(r, 0.35, 1.25);
+            }
+        }
+    }
+    ev
+}
+
+/// Y, Cb-like, Cr-like planes of rows t0..t1
+struct Slab {
+    l: Vec<f32>,
+    u: Vec<f32>,
+    v: Vec<f32>,
+}
+
+fn load(im: &Image, t0: usize, t1: usize) -> Slab {
+    let w = im.w;
+    let n = w * (t1 - t0);
+    let mut s = Slab { l: vec![0.0; n], u: vec![0.0; n], v: vec![0.0; n] };
+    for (j, y) in (t0..t1).enumerate() {
+        let k = j * w..(j + 1) * w;
+        let (r, g, b) = (&mut s.l[k.clone()], &mut s.u[k.clone()], &mut s.v[k]);
+        im.row(y, r, g, b);
+        for ((r, g), b) in r.iter_mut().zip(g).zip(b) {
+            let l = 0.2126 * *r + 0.7152 * *g + 0.0722 * *b;
+            *g = *b - l;
+            *b = *r - l;
+            *r = l;
+        }
+    }
+    s
+}
+
+fn denoise(s: &mut Slab, w: usize, h: usize, sigma: f32, amount: f32) {
+    let k = amount * smooth(sigma, 0.0022, 0.0075);
+    if k < 0.02 || h < 4 || w < 12 {
+        return;
+    }
+    // sensor noise is stronger in the shadows after gamma encoding
+    let sig: Vec<f32> = s.l.iter().map(|l| sigma * (1.45 - 0.75 * l)).collect();
+    let keep = s.l.clone();
+    let mut l = s.l.clone();
+    nlm(&mut l, &mut s.u, &mut s.v, &sig, w, h, 0.55 + 0.75 * k.min(1.2));
+    chroma(&mut s.u, &mut s.v, &l, w, h, 0.03 + 2.5 * sigma, 0.006 + 2.2 * sigma);
+    // leave a trace of the original texture so surfaces never look like plastic
+    let q = (0.90 * k).min(0.94);
+    for ((o, a), b) in s.l.iter_mut().zip(&keep).zip(&l) {
+        *o = a + (b - a) * q;
+    }
+}
+
+fn sharpen(s: &mut Slab, w: usize, h: usize, sigma: f32, soft: f32, amount: f32, shrink: f32) {
+    if amount <= 0.0 || w < 4 || h < 4 {
+        return;
+    }
+    let g1 = binomial(&s.l, w, h);
+    let g2 = binomial(&binomial(&g1, w, h), w, h);
+    let after = sigma * 0.35;
+    let (lo, hi) = (0.004 + 1.6 * after, 0.016 + 4.5 * after);
+    let k1 = amount * (0.55 + 1.15 * soft) * if shrink > 1.3 { 0.8 } else { 1.0 };
+    let k2 = amount * (0.20 + 0.95 * soft);
+    let src = s.l.clone();
+    for y in 0..h {
+        let (a, b, c) = (y.saturating_sub(1) * w, y * w, (y + 1).min(h - 1) * w);
+        for x in 0..w {
+            let i = b + x;
+            let f = src[i] - g1[i];
+            let m = g1[i] - g2[i];
+            let e = (0.5 * f.abs() + m.abs()).max((g1[i] - g2[i]).abs());
+            let gate = smooth(e, lo, hi) * smooth(src[i], 0.02, 0.14);
+            let d = gate * (k1 * f + k2 * m);
+            // stay inside the neighbourhood range plus a sliver, which rules out halos
+            let (l, r) = (x.saturating_sub(1), (x + 1).min(w - 1));
+            let n = [src[a + l], src[a + x], src[a + r], src[b + l], src[b + r], src[c + l], src[c + x], src[c + r]];
+            let (mut mn, mut mx) = (src[i], src[i]);
+            for v in n {
+                mn = mn.min(v);
+                mx = mx.max(v);
+            }
+            let room = 0.10 * (mx - mn);
+            s.l[i] = (src[i] + d).clamp(mn - room, mx + room);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn develop(
+    s: &Slab, w: usize, h: usize, t0: usize, y0: usize, y1: usize, m: &Maps, table: &[[f32; 4]], ses: &Session, p: &P,
+    mut put: impl FnMut(usize, usize, [f32; 3]),
+) {
+    const G: f32 = 1.0 / 2.4;
+    let wb: [f32; 3] = std::array::from_fn(|i| (ses.made.wb[i] * p.strength * G).exp());
+    let (mw, mh) = (m.cut.w, m.cut.h);
+    let c = m.cut;
+    // horizontal interpolation positions into the maps
+    let hx: Vec<(usize, usize, f32)> = (0..w)
+        .map(|x| {
+            let f = ((x as f32 + 0.5) * mw as f32 / w as f32 - 0.5).clamp(0.0, (mw - 1) as f32);
+            let i = f as usize;
+            (i, (i + 1).min(mw - 1), f - i as f32)
+        })
+        .collect();
+    let gx: Vec<(usize, usize, f32)> = (0..w)
+        .map(|x| {
+            let f = ((x as f32 + 0.5) * GRID as f32 / w as f32 - 0.5).clamp(0.0, (GRID - 1) as f32);
+            let i = f as usize;
+            (i, (i + 1).min(GRID - 1), f - i as f32)
+        })
+        .collect();
+    let mut rows = vec![vec![0f32; mw]; 5];
+    let mut col = vec![[0f32; BINS + 1]; GRID];
+    let mut line = vec![[0f32; 4]; w]; // base, base2, ev
+    for y in y0..y1 {
+        let f = ((y as f32 + 0.5) * mh as f32 / h as f32 - 0.5).clamp(0.0, (mh - 1) as f32);
+        let (j, v) = (f as usize, f.fract());
+        let j1 = (j + 1).min(mh - 1);
+        for (o, q) in rows.iter_mut().zip([&c.a, &c.b, &c.a2, &c.b2, &m.ev]) {
+            for ((o, a), b) in o.iter_mut().zip(&q[j * mw..(j + 1) * mw]).zip(&q[j1 * mw..(j1 + 1) * mw]) {
+                *o = a + (b - a) * v;
+            }
+        }
+        let f = ((y as f32 + 0.5) * GRID as f32 / h as f32 - 0.5).clamp(0.0, (GRID - 1) as f32);
+        let (gj, gv) = (f as usize, f.fract());
+        let gj1 = (gj + 1).min(GRID - 1);
+        for (i, o) in col.iter_mut().enumerate() {
+            for z in 0..BINS {
+                let a = c.grid[(gj * GRID + i) * BINS + z];
+                let b = c.grid[(gj1 * GRID + i) * BINS + z];
+                o[z] = a + (b - a) * gv;
+            }
+            o[BINS] = o[BINS - 1];
+        }
+        let k = (y - t0) * w;
+        let (l, u, vv) = (&s.l[k..k + w], &s.u[k..k + w], &s.v[k..k + w]);
+        for x in 0..w {
+            let (i, i1, t) = hx[x];
+            let li = |r: &Vec<f32>| r[i] + (r[i1] - r[i]) * t;
+            let base = li(&rows[0]) * l[x] + li(&rows[1]);
+            let base2 = li(&rows[2]) * l[x] + li(&rows[3]);
+            let e = li(&rows[4]);
+            let z = base.clamp(0.0, 1.0) * (BINS - 1) as f32;
+            let b0 = z as usize;
+            let zt = z - b0 as f32;
+            let (g0, g1, gt) = gx[x];
+            let c0 = col[g0][b0] + (col[g0][b0 + 1] - col[g0][b0]) * zt;
+            let c1 = col[g1][b0] + (col[g1][b0 + 1] - col[g1][b0]) * zt;
+            let mut ev = (c0 + (c1 - c0) * gt) * p.strength + e;
+            // light may be added only until bright areas approach paper white
+            if ev > 0.0 && base > 0.4 {
+                let room = ((0.945 / base).log2() * 2.4).max(0.02);
+                let q = ev / room;
+                ev /= (1.0 + q * q * q * q).sqrt().sqrt();
+            }
+            ev += p.exposure;
+            ev += p.shadows * 1.1 * (1.0 - smooth(base, 0.12, 0.62)) * smooth(base, 0.0, 0.06).max(0.35);
+            ev += p.highlights * 0.9 * smooth(base, 0.45, 0.92);
+            line[x] = [base, base2, ev, 0.0];
+        }
+        for x in 0..w {
+            let [base, base2, ev, _] = line[x];
+            let mut l0 = l[x];
+            // medium-scale structure, the part of contrast the eye reads as depth
+            let mid = base2 - base;
+            let clar = p.clarity * 0.85 * mid * (1.0 - smooth(mid.abs(), 0.10, 0.30)) * smooth(l0, 0.03, 0.2) * (1.0 - smooth(l0, 0.88, 1.0));
+            // tone curves flatten near white, so texture there gets the difference back
+            let lace = (l0 - base) * 0.55 * p.strength.min(1.0) * smooth(base, 0.70, 0.90);
+            let l1 = (l0 + clar + lace).max(0.0);
+            let k = if l0 > 1e-3 { (l1 / l0).clamp(0.5, 2.0) } else { 1.0 };
+            let (cb, cr) = (u[x], vv[x]);
+            let mut c = [cr + l0, l0 - (0.2126 * cr + 0.0722 * cb) / 0.7152, cb + l0];
+            c = c.map(|v| (v * k).clamp(0.0, 1.0));
+            l0 = l1;
+            if let Some(bg) = &m.bg {
+                c = bg.mix(c, x, y, w, h);
+            }
+            let g = exp2(ev * G);
+            let mut o = [0f32; 3];
+            for i in 0..3 {
+                let gi = g * wb[i];
+                let e = c[i];
+                // exposure in linear light, written directly for encoded values
+                let v = if e > 0.045 && gi * (e + 0.055) > 0.1 {
+                    (e + 0.055) * gi - 0.055
+                } else {
+                    l2s(s2l(e) * gi.powf(2.4))
+                };
+                o[i] = if v <= KNEE {
+                    v
+                } else {
+                    // white pushed to `top` lands on 1; with no added light this is the identity
+                    let top = if gi > 1.0 { 1.055 * gi - 0.055 } else { 1.0 };
+                    let m = ((top - KNEE) / (1.0 - KNEE)).max(1.0);
+                    let q = (v - KNEE) / (1.0 - KNEE);
+                    KNEE + (1.0 - KNEE) * q * (1.0 + q / (m * m)) / (1.0 + q)
+                };
+            }
+            let _ = l0;
+            put(x, y, look_up(table, o[0], o[1], o[2]));
+        }
+    }
+}

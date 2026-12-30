@@ -1,0 +1,24 @@
+# Third-party work
+
+Full licence texts are in [web/licenses.txt](web/licenses.txt), which is also part of the published app.
+
+| What | Where | Licence |
+|---|---|---|
+| [U²-Net-p](https://github.com/xuebinqin/U-2-Net), subject outline | `web/core/subject.gsu` | Apache-2.0, converted, 16-bit weights |
+| [Depth Anything V2 **Small**](https://github.com/DepthAnything/Depth-Anything-V2), distance | `web/core/depth.gsu` | Apache-2.0, converted, 8-bit weights. The larger versions are non-commercial and are not used |
+| [timm](https://github.com/huggingface/pytorch-image-models) MobileNetV3-Small, starting point of the automatic developing model | `web/core/tone.gsu` | Apache-2.0, retrained |
+| [Pretendard](https://github.com/orioncactus/pretendard), subset renamed "Gosu Sans" | `web/fonts/gosu-sans.woff2` | SIL OFL 1.1 |
+| Rust crates in `gosu.wasm`, see `core/Cargo.lock` | `web/core/gosu.wasm` | MIT, Apache-2.0, BSD-3-Clause, Zlib, 0BSD or IJG |
+
+This software is based in part on the work of the Independent JPEG Group.
+
+## Photos
+
+- The automatic developing model was trained only on photos marked public domain or CC0 in [PD12M](https://huggingface.co/datasets/Spawning/PD12M) by Spawning.
+- Demo pictures in `web/demo` come from the same collection. Their sources are listed in `web/demo/sources.txt`.
+- [MIT-Adobe FiveK](https://data.csail.mit.edu/graphics/fivek/) was used on a developer's machine to measure results. Its licence is for research, so neither its photos nor anything trained on them is included here.
+- Test pictures in `tests/fixtures` are drawn by a script.
+
+## HEIC
+
+Reading HEIC involves the H.265 format, on which third parties hold patents in some countries. If you ship a commercial product, check whether you need a licence, or build the core without it.
