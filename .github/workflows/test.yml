@@ -16,7 +16,8 @@ jobs:
       - run: cargo build --release --locked --target wasm32-unknown-unknown
         working-directory: core
   app:
-    runs-on: ubuntu-latest
+    # the browser of the tests is not made for newer systems yet
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
