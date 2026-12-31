@@ -7,7 +7,8 @@ import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 
-const { chromium } = createRequire(process.env.PLAYWRIGHT_FROM ?? '/')('playwright');
+const BROWSER = process.env.BROWSER ?? 'chromium'; // or firefox, webkit (the engine of Safari)
+const { [BROWSER]: kind } = createRequire(process.env.PLAYWRIGHT_FROM ?? '/')('playwright');
 const WEB = fileURLToPath(new URL('../web/', import.meta.url));
 const SHOT = process.env.SHOT;
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.jpg': 'image/jpeg', '.png': 'image/png', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8' };
@@ -32,7 +33,7 @@ async function serve() {
 const photos = process.argv.slice(2);
 if (!photos.length) photos.push(join(WEB, 'demo/hero-b.jpg'), join(WEB, 'demo/a-b.jpg'), join(WEB, 'demo/b-b.jpg'));
 
-const browser = await chromium.launch();
+const browser = await kind.launch();
 const done = [];
 async function visit(name, options, run) {
   const { at, ...rest } = options;
@@ -86,7 +87,7 @@ const save = async (page) => {
 };
 
 const desk = { viewport: { width: 1280, height: 800 } };
-const phone = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 };
+const phone = { viewport: { width: 390, height: 844 }, hasTouch: true, ...(BROWSER !== 'firefox' && { isMobile: true }), deviceScaleFactor: 2 };
 
 const editing = (tag) => async (page) => {
   await shot(page, `${tag}-start`);
@@ -194,6 +195,8 @@ await Promise.all([
     await context.setOffline(true);
     const from = asked.length;
     await page.reload();
+    const empty = await page.evaluate(() => Promise.all([...document.images].map(async (i) => ((i.loading = 'eager'), await i.decode().catch(() => {}), i.naturalWidth ? '' : i.src))));
+    assert.deepEqual(empty.filter(Boolean), [], 'the start screen is whole');
     await page.setInputFiles('#file', photos[0]);
     await developed(page);
     await page.click('#keep');
