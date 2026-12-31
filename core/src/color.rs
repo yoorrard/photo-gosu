@@ -206,11 +206,27 @@ pub fn finish(s: [f32; 3], p: &P) -> [f32; 3] {
     rgb([l, a * deep, b * deep], own)
 }
 
+/// A colour may get cleaner and deeper, a slate coat may not turn blue: growth of relative chroma has
+/// a soft ceiling, generous for pale colours and tight for those that were clear from the start.
+fn hold(from: [f32; 3], to: [f32; 3], p: &P) -> [f32; 3] {
+    let rel = |v: [f32; 3]| (v[1] * v[1] + v[2] * v[2]).sqrt() / v[0].max(0.12);
+    let (f, t) = (oklab(from), oklab(to));
+    let asked = (p.saturation - 0.25).max(0.0) * 1.5; // more than the automatic setting ever gives
+    let top = rel(f) * (1.25 + asked) + 0.02 + 0.10 * (p.warmth.abs() + p.tint.abs());
+    let x = rel(t) / top;
+    if x <= 0.8 {
+        return to;
+    }
+    let g = (0.8 + 0.2 * ((x - 0.8) / 0.2).tanh()) / x;
+    rgb([t[0], t[1] * g, t[2] * g], reach(to.map(s2l), t[0]))
+}
+
 /// Correction table from the network followed by look and sliders. Stored [b][g][r] as RGB triples.
 pub fn bake(net: Option<&[f32]>, nn: usize, p: &P, like: Option<&Match>) -> Vec<[f32; 4]> {
     let mut out = Vec::with_capacity(N * N * N);
     let k = 1.0 / (N - 1) as f32;
     let amt = p.strength;
+    let own = like.is_none() && p.look < 2.0;
     let white = net.map_or([0.0; 3], |t| sample(t, nn, [1.0; 3]));
     for bi in 0..N {
         for gi in 0..N {
@@ -226,7 +242,10 @@ pub fn bake(net: Option<&[f32]>, nn: usize, p: &P, like: Option<&Match>) -> Vec<
                 if let Some(m) = like {
                     s = m.apply(s);
                 }
-                let o = finish(s, p);
+                let mut o = finish(s, p);
+                if own {
+                    o = hold([ri as f32 * k, gi as f32 * k, bi as f32 * k], o, p);
+                }
                 out.push([o[0], o[1], o[2], 0.0]);
             }
         }
