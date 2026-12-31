@@ -43,7 +43,7 @@ class Gosu:
         self._x = Instance(self._s, Module.from_file(engine, str(Path(core) / "gosu.wasm")), []).exports(self._s)
         self._m = self._x["memory"]
         self.facts = self.auto = None
-        parts = [(0, "tone.gsu", 0), (1, "basis.bin", 0), (2, "subject.gsu", 0), (4, "frame.gsu", 0)] + ([(3, "depth.gsu", 294)] if lens else [])
+        parts = [(0, "tone.gsu", 0), (1, "basis.bin", 0), (2, "subject.gsu", 0), (4, "frame.gsu", 0), (5, "level.gsu", 0)] + ([(3, "depth.gsu", 294)] if lens else [])
         for kind, name, size in parts:
             if self._send((Path(core) / name).read_bytes(), lambda p, n: self._call("g_model", kind, p, n, size, size)):
                 raise GosuError("model")

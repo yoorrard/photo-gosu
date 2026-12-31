@@ -55,7 +55,7 @@ impl<'a> Rd<'a> {
     }
 }
 
-fn half(h: u16) -> f32 {
+pub(crate) fn half(h: u16) -> f32 {
     let s = ((h >> 15) as u32) << 31;
     let e = ((h >> 10) & 31) as u32;
     let m = (h & 1023) as u32;

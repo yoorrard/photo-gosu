@@ -28,10 +28,10 @@ writeFileSync(join(WEB, 'sw.js'), read('sw.js', 'utf8').replace(/const VERSION =
 const wrap = (file, names) => `const { ${names.join(', ')} } = (() => {\n${read(file, 'utf8').replace(/^import .*$/gm, '').replace(/^export (?=const|let|class|function)/gm, '')}\nreturn { ${names.join(', ')} };\n})();\n`;
 const b64 = (f) => read(f).toString('base64');
 const uri = (f, type) => `data:${type};base64,${b64(f)}`;
-const engine = wrap('core/engine.js', ['Gosu', 'GosuError', 'NEUTRAL', 'LOOKS']);
+const engine = wrap('core/engine.js', ['Gosu', 'GosuError', 'NEUTRAL', 'LOOKS', 'LIKE']);
 const worker = `'use strict';\n${engine}${read('worker.js', 'utf8').replace(/^import .*$/gm, '')}`;
 const files = { worker };
-for (const f of ['gosu.wasm', 'tone.gsu', 'basis.bin', 'subject.gsu', 'frame.gsu']) files[f] = b64(`core/${f}`);
+for (const f of ['gosu.wasm', 'tone.gsu', 'basis.bin', 'subject.gsu', 'frame.gsu', 'level.gsu']) files[f] = b64(`core/${f}`);
 for (const f of readdirSync(join(WEB, 'demo')).filter((f) => f.endsWith('.jpg'))) files[f.replace('.jpg', '')] = uri(`demo/${f}`, 'image/jpeg');
 const app = read('app.js', 'utf8').replace(/^import .*$/gm, '').replace('import.meta.url', "''");
 const script = `globalThis.GOSU_FILES = ${JSON.stringify(files)};\n${engine}${wrap('i18n.js', ['language', 'paint', 't']).replace('language, paint, t } = (', 'language, paint: speak, t } = (')}${wrap('zip.js', ['Zip'])}${app}`.replace(/<\/script/gi, '<\\/script');
@@ -43,6 +43,7 @@ const html = read('index.html', 'utf8')
   .replace(/(http-equiv="Content-Security-Policy" content=")[^"]*/, (_, a) => a + csp)
   .replace(/^<link rel="(manifest|apple-touch-icon|stylesheet)".*\n/gm, '')
   .replace('href="icons/icon.svg"', () => `href="${uri('icons/icon.svg', 'image/svg+xml')}"`)
+  .replace('src="icons/icon.svg"', () => `src="${uri('icons/icon.svg', 'image/svg+xml')}"`)
   .replace('href="licenses.txt"', 'href="https://github.com/yoorrard/photo-gosu/blob/main/THIRD_PARTY.md" rel="noopener noreferrer"')
   .replace(/<script type="module" src="app.js"><\/script>\n/, () => `<style>${style}</style>\n`)
   .replace('</body>', () => `<script type="module">${script}</script>\n</body>`);

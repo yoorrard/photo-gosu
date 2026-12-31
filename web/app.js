@@ -9,7 +9,7 @@ const stage = $('stage'), frame = $('frame'), after = $('after'), before = $('be
 /* ---------- engine ---------- */
 
 const EMBED = globalThis.GOSU_FILES; // set only in the single-file version
-const NAMES = { wasm: 'gosu.wasm', tone: 'tone.gsu', basis: 'basis.bin', subject: 'subject.gsu', frame: 'frame.gsu' };
+const NAMES = { wasm: 'gosu.wasm', tone: 'tone.gsu', basis: 'basis.bin', subject: 'subject.gsu', frame: 'frame.gsu', level: 'level.gsu' };
 let worker, seq = 0;
 const wait = new Map();
 

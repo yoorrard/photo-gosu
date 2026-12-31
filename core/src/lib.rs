@@ -139,10 +139,12 @@ fn first(s: &Session) -> P {
     use filters::smooth;
     let noisy = smooth(s.noise, 0.006, 0.03);
     let tilt = s.angle.abs();
-    let level = s.angle_trust > 0.55 && tilt > 0.35 && tilt < 8.0;
+    // a small slip is put right, a strong slant is taken as meant
+    let level = s.angle_trust > 0.55 && tilt > 0.8 && tilt < 7.0;
     // leaning buildings are set upright; a camera pointed far up or down was meant that way
     let (tip, roll, sure) = s.up;
-    let tall = sure > 0.5 && (1.2..=14.0).contains(&tip.abs());
+    // and only where the level agrees, or a row of birds passes for a street of houses
+    let tall = sure > 0.5 && (1.2..=14.0).contains(&tip.abs()) && s.angle_trust > 0.5 && (roll - s.angle).abs() < 1.5;
     P {
         clarity: 0.55 * (1.0 - 0.6 * noisy),
         sharpen: 0.70 * (1.0 - 0.5 * noisy),
@@ -216,7 +218,7 @@ pub unsafe extern "C" fn g_model(kind: u32, p: *const u8, n: usize, w: usize, h:
             }
             2 => s.models.subject = nn::Model::parse(b),
             4 => s.models.frame = nn::Model::parse(b),
-            5 => s.models.level = nn::Model::parse(b),
+            5 => s.models.level = engine::Level::parse(b),
             3 => {
                 if let Some(m) = nn::Model::parse(b) {
                     s.models.depth.push((w, h, m));

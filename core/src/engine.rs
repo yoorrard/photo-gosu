@@ -25,7 +25,7 @@ pub struct Models {
     pub subject: Option<Model>,
     pub depth: Vec<(usize, usize, Model)>,
     pub frame: Option<Model>, // judge of framing
-    pub level: Option<Model>, // reads how far the camera was turned
+    pub level: Option<Level>, // reads how far the camera was turned
 }
 
 /// Three planes of encoded values.
@@ -360,41 +360,139 @@ pub fn horizon(p: &Planes) -> (f32, f32) {
     best
 }
 
-/// Turn of the camera as read by the level network. Returns (degrees that set it right, belief 0..1).
-fn level(net: &Model, p: &Planes) -> Option<(f32, f32)> {
-    const S: usize = 224;
-    const BINS: usize = 49; // -12 to 12 degrees in halves
-    let side = p.w.min(p.h);
-    if side < 48 {
-        return None;
-    }
-    let room = p.w.max(p.h) - side;
-    let mut sum = vec![0f32; BINS];
-    // both ends of the photo, so that all of it is seen
-    let ends: &[usize] = if room * 12 < side { &[room / 2] } else { &[0, room] };
-    for &at in ends {
-        let (x0, y0) = if p.w > p.h { (at, 0) } else { (0, at) };
-        let mut data = Vec::with_capacity(3 * S * S);
-        for c in &p.c {
-            let part: Vec<f32> = (y0..y0 + side).flat_map(|y| c[y * p.w + x0..y * p.w + x0 + side].iter().cloned()).collect();
-            data.extend(scale(&part, side, side, S, S).iter().map(|v| (v - 0.45) / 0.25));
-        }
-        let out = net.run(vec![Tensor { shape: vec![1, 3, S, S], data }]);
-        let v = &out.first()?.data;
-        if v.len() != BINS {
+const ANGLES: usize = 49; // -12 to 12 degrees in halves
+const FINE: usize = 61; // -15 to 15
+const WIDE: usize = 128;
+/// Layers of the level reader in file order: outputs, inputs, reach along the angle, step.
+const LEVEL: [(usize, usize, usize, usize); 7] = [(128, 432, 1, 1), (WIDE + ANGLES, 128, 1, 1), (WIDE, 144, 5, 1), (WIDE, WIDE, 7, 2), (WIDE, WIDE, 7, 4), (WIDE, WIDE, 5, 1), (1, WIDE, 1, 1)];
+
+/// The network of training/level.py: a few one-dimensional filters along the angle.
+pub struct Level(Vec<(Vec<f32>, Vec<f32>)>);
+
+impl Level {
+    pub fn parse(b: &[u8]) -> Option<Level> {
+        let size: usize = LEVEL.iter().map(|l| l.0 * l.1 * l.2 + l.0).sum();
+        if b.len() != 4 + size * 2 || &b[..4] != b"GLV1" {
             return None;
         }
-        let top = v.iter().cloned().fold(f32::MIN, f32::max);
-        let all: f32 = v.iter().map(|x| (x - top).exp()).sum();
-        for (s, x) in sum.iter_mut().zip(v) {
-            *s += (x - top).exp() / all / ends.len() as f32;
+        let mut v = b[4..].chunks_exact(2).map(|c| crate::nn::half(u16::from_le_bytes([c[0], c[1]])));
+        Some(Level(LEVEL.iter().map(|l| (v.by_ref().take(l.0 * l.1 * l.2).collect(), v.by_ref().take(l.0).collect())).collect()))
+    }
+
+    /// One layer over n places, zeros beyond both ends.
+    fn layer(&self, i: usize, x: &[f32], n: usize) -> Vec<f32> {
+        let ((o, c, k, step), (w, b)) = (LEVEL[i], &self.0[i]);
+        let mut y = vec![0f32; o * n];
+        for (j, y) in y.chunks_exact_mut(n).enumerate() {
+            y.fill(b[j]);
+            for (c, x) in x.chunks_exact(n).enumerate().take(c) {
+                for t in 0..k {
+                    let g = w[(j * LEVEL[i].1 + c) * k + t];
+                    let d = (t as isize - (k / 2) as isize) * step as isize;
+                    let (from, to) = ((-d).max(0) as usize, (n as isize - d.max(0)).max(0) as usize);
+                    for q in from..to {
+                        y[q] += g * x[(q as isize + d) as usize];
+                    }
+                }
+            }
+        }
+        y
+    }
+
+    fn run(&self, fine: &[f32], coarse: &[f32]) -> Vec<f32> {
+        let act = |v: Vec<f32>| v.into_iter().map(|x| x * ((x + 3.0) / 6.0).clamp(0.0, 1.0)).collect::<Vec<f32>>();
+        let know = self.layer(1, &act(self.layer(0, coarse, 1)), 1);
+        let mut x = act(self.layer(2, fine, FINE));
+        for i in 3..6 {
+            for (k, v) in act(self.layer(i, &x, FINE)).iter().enumerate() {
+                x[k] += v * if i == 3 { 1.0 / (1.0 + (-know[k / FINE]).exp()) } else { 1.0 };
+            }
+        }
+        let out = self.layer(6, &x, FINE);
+        (0..ANGLES).map(|i| out[i + (FINE - ANGLES) / 2] + know[WIDE + i]).collect()
+    }
+}
+
+/// Directions of all edges, counted over 180 degrees in halves for 6 x 6 parts of the photo.
+/// 0 is an upright edge, 180 a level one. Same as `evidence` in training/level.py.
+fn directions(p: &Planes) -> Vec<f32> {
+    let k = 400.0 / p.w.max(p.h) as f32;
+    let (w, h) = ((p.w as f32 * k).round() as usize, (p.h as f32 * k).round() as usize);
+    let soft = |v: &[f32], w: usize, h: usize, sigma: f32| {
+        let r = (sigma * 2.5 + 0.5) as isize;
+        let k: Vec<f32> = (-r..=r).map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp()).collect();
+        let sum: f32 = k.iter().sum();
+        let along = |v: &[f32], w: usize, h: usize, dx: isize, dy: isize| {
+            let mut o = vec![0f32; w * h];
+            for y in 0..h as isize {
+                for x in 0..w as isize {
+                    let mut t = 0.0;
+                    for (i, k) in (-r..=r).zip(&k) {
+                        let (a, b) = ((x + i * dx).clamp(0, w as isize - 1), (y + i * dy).clamp(0, h as isize - 1));
+                        t += k * v[b as usize * w + a as usize];
+                    }
+                    o[y as usize * w + x as usize] = t / sum;
+                }
+            }
+            o
+        };
+        along(&along(v, w, h, 1, 0), w, h, 0, 1)
+    };
+    let l = soft(&scale(&p.luma(), p.w, p.h, w, h), w, h, 0.8);
+    let (iw, ih) = (w - 2, h - 2);
+    let (mut xx, mut yy, mut xy) = (vec![0f32; iw * ih], vec![0f32; iw * ih], vec![0f32; iw * ih]);
+    for y in 0..ih {
+        for x in 0..iw {
+            let c = (y + 1) * w + x + 1;
+            let (gx, gy) = (l[c + 1] - l[c - 1], l[c + w] - l[c - w]);
+            let i = y * iw + x;
+            (xx[i], yy[i], xy[i]) = (gx * gx, gy * gy, gx * gy);
         }
     }
-    let near = |k: usize| sum[k.saturating_sub(2)..(k + 3).min(BINS)].iter().sum::<f32>();
-    let k = (0..BINS).fold(0, |a, b| if near(b) > near(a) { b } else { a });
+    let (xx, yy, xy) = (soft(&xx, iw, ih, 1.6), soft(&yy, iw, ih, 1.6), soft(&xy, iw, ih, 1.6));
+    let mut out = vec![0f32; 36 * 360];
+    for y in 0..ih {
+        for x in 0..iw {
+            let i = y * iw + x;
+            let (e, a, b) = (xx[i] + yy[i], xx[i] - yy[i], 2.0 * xy[i]);
+            let d = (a * a + b * b).sqrt();
+            let weight = (d / (e + 1e-5)).powi(2) * e / (e + 0.003);
+            let at = (0.5 * b.atan2(a)).to_degrees() * 2.0;
+            let f = at - at.floor();
+            let k = (at.floor() as isize).rem_euclid(360) as usize;
+            let cell = ((y * 6 / ih) * 6 + x * 6 / iw) * 360;
+            out[cell + k] += weight * (1.0 - f);
+            out[cell + (k + 1) % 360] += weight * f;
+        }
+    }
+    let area = (iw * ih) as f32 / 36.0;
+    out.iter().map(|v| (v / area * 30.0).sqrt()).collect()
+}
+
+/// Turn of the camera as read by the level network. Returns (degrees that set it right, belief 0..1).
+fn level(net: &Level, p: &Planes) -> Option<(f32, f32)> {
+    if p.w.min(p.h) < 64 {
+        return None;
+    }
+    let e = directions(p);
+    let mut fine = Vec::with_capacity(144 * FINE);
+    for base in [330, 150] {
+        for c in 0..36 {
+            fine.extend((0..FINE).map(|i| e[c * 360 + (base + i) % 360]));
+        }
+    }
+    let share: Vec<f32> = fine.chunks_exact(FINE).flat_map(|v| v.iter().map(|x| x / (v.iter().cloned().fold(0.0, f32::max) + 0.1))).collect();
+    fine.extend(share);
+    let coarse: Vec<f32> = (0..36 * 12).map(|i| (0..30).map(|j| e[i / 12 * 360 + (i % 12 * 30 + j + 345) % 360]).sum::<f32>() / 30.0).collect();
+    let v = net.run(&fine, &coarse);
+    let top = v.iter().cloned().fold(f32::MIN, f32::max);
+    let all: f32 = v.iter().map(|x| (x - top).exp()).sum();
+    let q: Vec<f32> = v.iter().map(|x| (x - top).exp() / all).collect();
+    let near = |k: usize| q[k.saturating_sub(2)..(k + 3).min(ANGLES)].iter().sum::<f32>();
+    let k = (0..ANGLES).fold(0, |a, b| if near(b) > near(a) { b } else { a });
     let sure = near(k);
-    let deg = (k.saturating_sub(2)..(k + 3).min(BINS)).map(|i| sum[i] * (i as f32 * 0.5 - 12.0)).sum::<f32>() / sure.max(1e-6);
-    Some((-deg, sure))
+    let deg = (k.saturating_sub(2)..(k + 3).min(ANGLES)).map(|i| q[i] * (i as f32 * 0.5 - 12.0)).sum::<f32>() / sure.max(1e-6);
+    Some((deg, sure))
 }
 
 /// How far the camera was tipped back or down, from upright edges that lean towards each other.

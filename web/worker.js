@@ -10,6 +10,7 @@ function fresh() {
   g.load(1, parts.basis);
   g.load(2, parts.subject);
   g.load(4, parts.frame);
+  g.load(5, parts.level);
   if (parts.depth) g.load(3, parts.depth, 294, 294);
 }
 

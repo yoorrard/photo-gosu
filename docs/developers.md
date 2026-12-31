@@ -25,8 +25,8 @@ tests/      시험
 import { Gosu } from './core/engine.js';
 
 const bytes = async (name) => new Uint8Array(await (await fetch(`./core/${name}`)).arrayBuffer());
-const [wasm, tone, basis, subject, frame] = await Promise.all(['gosu.wasm', 'tone.gsu', 'basis.bin', 'subject.gsu', 'frame.gsu'].map(bytes));
-const gosu = await Gosu.create({ wasm, tone, basis, subject, frame });
+const [wasm, tone, basis, subject, frame, level] = await Promise.all(['gosu.wasm', 'tone.gsu', 'basis.bin', 'subject.gsu', 'frame.gsu', 'level.gsu'].map(bytes));
+const gosu = await Gosu.create({ wasm, tone, basis, subject, frame, level });
 
 gosu.open(new Uint8Array(await file.arrayBuffer()));
 const preview = gosu.render(gosu.auto, { edge: 1200, format: 'rgba' }); // { data, width, height }
@@ -102,6 +102,6 @@ npm run test:web
 4. `export.py` 결과를 `tone.gsu`, `basis.bin`으로 바꿉니다.
 5. `collect.py`, `compose.py`, `export_compose.py` 공개 사진 수백만 장에서 완성도 높은 사진을 골라 구도 추천 모델(`frame.gsu`)을 학습합니다. 사진가가 정한 틀은 좋은 예, 같은 사진을 아무렇게나 자르거나 기울인 것은 나쁜 예입니다.
 
-6. `level.py`, `export_level.py` 평범한 공개 사진을 아는 각도만큼 돌리고 그 각도를 맞히게 해 수평 모델(`level.gsu`)을 학습합니다. 수평을 알 수 없는 사진에는 모른다고 답하게 합니다.
+6. `level.py`, `export_level.py` 평범한 공개 사진 17,010장에서 선의 방향을 부분별로 세고, 그 통계로 사진이 몇 도 기울었는지 읽는 수평 모델(`level.gsu`)을 학습합니다. 완성된 사진 300장을 1.5~6도 돌려 시험하면 52장이 나아지고 3장이 나빠지며, 기준이 될 선이 없는 나머지는 그대로 둡니다. 돌리지 않은 300장 가운데 30장은 1도 안팎으로 바로잡습니다.
 
 사용 조건이 자유로운 사진만 쓰면 결과 모델도 자유롭게 배포할 수 있습니다.
