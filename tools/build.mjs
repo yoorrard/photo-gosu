@@ -38,7 +38,7 @@ const script = `globalThis.GOSU_FILES = ${JSON.stringify(files)};\n${engine}${wr
 const style = read('app.css', 'utf8').replace(/url\(fonts\/gosu-sans\.woff2\)/, `url(${uri('fonts/gosu-sans.woff2', 'font/woff2')})`);
 const sha = (s) => `'sha256-${createHash('sha256').update(s).digest('base64')}'`;
 // nothing in this file can open a connection: connect-src is 'none'
-const csp = `default-src 'none'; script-src ${sha(script)} 'wasm-unsafe-eval'; style-src ${sha(style)}; img-src blob: data:; font-src data:; worker-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'`;
+const csp = `default-src 'none'; script-src ${sha(script)} 'wasm-unsafe-eval'; style-src ${sha(style)}; img-src blob: data:; font-src data:; worker-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'`;
 const html = read('index.html', 'utf8')
   .replace(/(http-equiv="Content-Security-Policy" content=")[^"]*/, (_, a) => a + csp)
   .replace(/^<link rel="(manifest|apple-touch-icon|stylesheet)".*\n/gm, '')

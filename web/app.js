@@ -13,7 +13,9 @@ const NAMES = { wasm: 'gosu.wasm', tone: 'tone.gsu', basis: 'basis.bin', subject
 let worker, seq = 0;
 const wait = new Map();
 
-const call = (op, arg, move = []) => new Promise((ok, no) => {
+// a page opened from disk hands over the bytes: there Safari lets no worker read the file itself
+const call = async (op, arg, move = []) => (EMBED && arg?.file ? post(op, { ...arg, file: await arg.file.arrayBuffer() }) : post(op, arg, move));
+const post = (op, arg, move = []) => new Promise((ok, no) => {
   wait.set(++seq, { ok, no });
   worker.postMessage({ id: seq, op, arg }, move);
 });
@@ -42,9 +44,10 @@ const fetchData = async (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 // (module (func (result v128) i32.const 0 i8x16.splat))
 const SIMD = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 8, 1, 6, 0, 65, 0, 253, 15, 11);
 
+// the one-file version carries its worker as data: Safari loads no blob worker for a page opened from disk
 function boot() {
   if (!globalThis.WebAssembly?.validate(SIMD) || !globalThis.OffscreenCanvas) return Promise.reject(new Error('old'));
-  worker = EMBED ? new Worker(URL.createObjectURL(new Blob([EMBED.worker], { type: 'text/javascript' }))) : new Worker('worker.js', { type: 'module' });
+  worker = EMBED ? new Worker(`data:text/javascript;charset=utf-8,${encodeURIComponent(EMBED.worker)}`) : new Worker('worker.js', { type: 'module' });
   worker.onmessage = ({ data: { id, r, error } }) => {
     const w = wait.get(id);
     wait.delete(id);

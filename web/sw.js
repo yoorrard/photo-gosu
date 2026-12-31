@@ -1,6 +1,6 @@
 // Offline support. Only this site's own files are cached; photos never pass through here.
 // There is no share target on purpose: without this worker the shared photo would be posted to the web host.
-const VERSION = '26f8740a268d';
+const VERSION = '42a2420c7704';
 const SHELL = ['./', 'app.css', 'app.js', 'i18n.js', 'zip.js', 'worker.js', 'manifest.webmanifest', 'licenses.txt', 'fonts/gosu-sans.woff2',
   'icons/icon.svg', 'icons/icon-192.png', 'core/engine.js', 'core/gosu.wasm', 'core/tone.gsu', 'core/basis.bin', 'core/subject.gsu', 'core/frame.gsu', 'core/level.gsu', 'demo/hero-a.jpg', 'demo/hero-b.jpg'];
 // pictures of the start screen: the page has usually just loaded them, so this costs next to nothing

@@ -14,10 +14,11 @@ const SHOT = process.env.SHOT;
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.jpg': 'image/jpeg', '.png': 'image/png', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8' };
 
 async function serve() {
-  const asked = [];
+  const asked = [], line = { cut: false };
   const server = createServer(async (q, r) => {
     // browsers re-check the service worker file on their own; it carries no data
     if (q.url !== '/sw.js') asked.push(`${q.method} ${q.url}`);
+    if (line.cut) return q.socket.destroy();
     const p = normalize(decodeURIComponent(q.url.split('?')[0]));
     const f = join(WEB, p.endsWith('/') ? `${p}index.html` : p);
     try {
@@ -28,18 +29,22 @@ async function serve() {
     }
   }).listen(0);
   await new Promise((ok) => server.once('listening', ok));
-  return { asked, server, url: `http://localhost:${server.address().port}/` };
+  return { asked, line, server, url: `http://localhost:${server.address().port}/` };
 }
 const photos = process.argv.slice(2);
 if (!photos.length) photos.push(join(WEB, 'demo/hero-b.jpg'), join(WEB, 'demo/a-b.jpg'), join(WEB, 'demo/b-b.jpg'));
 
 const browser = await kind.launch();
 const done = [];
-async function visit(name, options, run) {
+let turn = Promise.resolve();
+// Firefox keeps the pages of a test in one process, so there they take turns
+const visit = (...a) => (BROWSER === 'chromium' ? open(...a) : (turn = turn.then(() => open(...a))));
+async function open(name, options, run) {
+  const start = Date.now();
   const { at, ...rest } = options;
   const context = await browser.newContext({ locale: 'ko-KR', acceptDownloads: true, ...rest });
   const page = await context.newPage();
-  const { asked, server, url } = await serve();
+  const { asked, line, server, url } = await serve();
   const problems = [];
   // the first is caused by this test reading pixels, the second by demo pictures while offline
   page.on('console', (m) => ['error', 'warning'].includes(m.type()) && !/willReadFrequently|ERR_FAILED|ERR_INTERNET|example\.com/.test(m.text()) && problems.push(m.text()));
@@ -47,11 +52,11 @@ async function visit(name, options, run) {
   if (process.env.ONLY && !name.includes(process.env.ONLY)) return server.close(), context.close();
   try {
     await page.goto(at ?? url);
-    await run(page, context, asked);
+    await run(page, context, asked, line);
     assert.deepEqual(problems, [], 'browser console');
-    done.push(`ok   ${name}`);
+    done.push(`ok   ${name}  ${((Date.now() - start) / 1000).toFixed(0)}s`);
   } catch (e) {
-    done.push(`FAIL ${name}\n     ${e.message.split('\n').slice(0, 12).join('\n     ')}\n     ${problems.join(' | ')}`);
+    done.push(`FAIL ${name}  ${((Date.now() - start) / 1000).toFixed(0)}s\n     ${e.message.split('\n').slice(0, 12).join('\n     ')}\n     ${problems.join(' | ')}`);
     process.exitCode = 1;
     if (SHOT) await page.screenshot({ path: `${SHOT}/fail-${name.replace(/\W+/g, '-')}.png` });
   } finally {
@@ -125,7 +130,7 @@ const editing = (tag) => async (page) => {
   await slide(page, 'angle', 3);
   await still(page);
   await page.click('#t-look');
-  await page.waitForTimeout(1200);
+  await page.waitForFunction(() => Math.abs(document.getElementById('after').width - document.getElementById('after').height) <= 2, null, { timeout: 10000 }).catch(() => {});
   const e = await look(page);
   assert.ok(Math.abs(e.w - e.h) <= 2, `square crop is ${e.w}x${e.h}`);
   await page.click('#t-frame');
@@ -190,9 +195,9 @@ await Promise.all([
     await page.setInputFiles('#file', photos[0]);
     await developed(page);
   }),
-  visit('works offline and sends nothing', desk, async (page, context, asked) => {
+  visit('works offline and sends nothing', desk, async (page, context, asked, line) => {
     await page.waitForFunction(() => navigator.serviceWorker.controller, null, { timeout: 30000 });
-    await context.setOffline(true);
+    line.cut = true; // the server is gone; this holds in every browser, unlike the offline switch
     const from = asked.length;
     await page.reload();
     const empty = await page.evaluate(() => Promise.all([...document.images].map(async (i) => ((i.loading = 'eager'), await i.decode().catch(() => {}), i.naturalWidth ? '' : i.src))));
@@ -202,7 +207,6 @@ await Promise.all([
     await page.click('#keep');
     await save(page);
     assert.deepEqual(asked.slice(from), [], 'no request reached the server');
-    await context.setOffline(false);
   }),
   visit('one-file version', { ...desk, at: new URL('../web/photo-gosu.html', import.meta.url).href }, async (page) => {
     const out = [];

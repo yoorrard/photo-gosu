@@ -14,10 +14,14 @@ function fresh() {
   if (parts.depth) g.load(3, parts.depth, 294, 294);
 }
 
+// the one-file version sends bytes: opened from disk, Safari lets a worker read no blob, not even its own
+const bytes = async (f) => new Uint8Array(f instanceof ArrayBuffer ? f : await f.arrayBuffer());
+const asBlob = (f) => (f instanceof ArrayBuffer ? new Blob([f]) : f);
+
 async function viaBrowser(file, turn, limit) {
   let b;
   try {
-    b = await createImageBitmap(file);
+    b = await createImageBitmap(asBlob(file));
   } catch {
     throw new GosuError('unsupported');
   }
@@ -36,7 +40,7 @@ async function open({ file, turn = 1 }) {
   g.close();
   let reduced = false;
   try {
-    g.open(new Uint8Array(await file.arrayBuffer()), turn);
+    g.open(await bytes(file), turn);
   } catch (e) {
     if (e instanceof GosuError && !['unsupported', 'color'].includes(e.code)) throw e;
     if (!(e instanceof GosuError)) fresh();
@@ -60,11 +64,11 @@ const ops = {
   async measure({ file }) {
     const t = new Gosu(module);
     try {
-      t.open(new Uint8Array(await file.arrayBuffer()));
+      t.open(await bytes(file));
       const r = t.render({}, { edge: 256, format: 'original' });
       return t.measure(r.data, r.width, r.height);
     } catch {
-      const b = await createImageBitmap(file, { resizeWidth: 256, resizeQuality: 'high' }).catch(() => { throw new GosuError('unsupported'); });
+      const b = await createImageBitmap(asBlob(file), { resizeWidth: 256, resizeQuality: 'high' }).catch(() => { throw new GosuError('unsupported'); });
       const c = new OffscreenCanvas(b.width, b.height).getContext('2d');
       c.drawImage(b, 0, 0);
       return g.measure(new Uint8Array(c.getImageData(0, 0, b.width, b.height).data.buffer), b.width, b.height);
