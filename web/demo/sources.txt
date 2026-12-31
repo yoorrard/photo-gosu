@@ -1,9 +1,9 @@
 Before and after pictures: public domain or CC0 photos from PD12M (https://huggingface.co/datasets/Spawning/PD12M), developed with Photo Gosu.
 
 hero  https://pd12m.s3.us-west-2.amazonaws.com/images/2445155e-183d-525c-b5c2-7dac2b46c44b.jpeg
-a  https://pd12m.s3.us-west-2.amazonaws.com/images/54992f0d-d6fe-5ae1-97dd-d61d35350352.jpeg
-b  https://pd12m.s3.us-west-2.amazonaws.com/images/02b1153a-9fcb-528e-b44d-f46fe6a3fd90.jpeg
-c  https://pd12m.s3.us-west-2.amazonaws.com/images/0163d29e-2226-5192-9bbb-5a0dcbaee88c.jpeg
-d  https://pd12m.s3.us-west-2.amazonaws.com/images/4a36526f-8f9b-51b7-ac4e-8bde95b5e00b.jpeg
-e  https://pd12m.s3.us-west-2.amazonaws.com/images/c810d8fe-e6af-5b08-b04b-6bcd9c77c823.jpeg
+a  https://pd12m.s3.us-west-2.amazonaws.com/images/8dee3ee4-1e84-5e60-8cb1-73cf60fd99e1.jpeg
+b  https://pd12m.s3.us-west-2.amazonaws.com/images/da60158f-e2ec-55e0-a194-d8cf76270134.jpeg
+c  https://pd12m.s3.us-west-2.amazonaws.com/images/73fc839d-908a-525d-b120-2c939385973d.jpeg
+d  https://pd12m.s3.us-west-2.amazonaws.com/images/54992f0d-d6fe-5ae1-97dd-d61d35350352.jpeg
+e  https://pd12m.s3.us-west-2.amazonaws.com/images/624ac5df-cc76-5062-9ff5-bba39a075596.jpeg
 f  https://pd12m.s3.us-west-2.amazonaws.com/images/dde7bf3d-9819-52fe-aa15-c0832024af3b.jpeg

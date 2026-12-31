@@ -128,12 +128,12 @@ const editing = (tag) => async (page) => {
   const e = await look(page);
   assert.ok(Math.abs(e.w - e.h) <= 2, `square crop is ${e.w}x${e.h}`);
   await page.click('#t-frame');
-  await page.getByText('오른쪽으로 돌리기').click();
+  await page.getByText('오른쪽 회전').click();
   await page.waitForTimeout(400);
   await developed(page);
   const f = await look(page), o = await look(page, 'before');
   assert.deepEqual([f.w, f.h], [o.w, o.h]);
-  await page.getByText('자동 결과로 되돌리기').click();
+  await page.getByText('초기화', { exact: true }).click();
   await still(page);
   await page.click('#t-look');
   await still(page);
@@ -219,7 +219,7 @@ await Promise.all([
     await developed(page);
     await page.click('#t-lens');
     const from = asked.length;
-    await change(page, () => page.getByText('거리 분석 받기').click());
+    await change(page, () => page.getByText('다운로드 (24MB)').click());
     await page.waitForFunction(() => !document.querySelector('.pack'), null, { timeout: 60000 });
     assert.deepEqual(asked.slice(from), ['GET /core/depth.gsu']);
     await page.locator('#frame').click({ position: { x: 200, y: 150 } });

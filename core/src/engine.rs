@@ -1040,9 +1040,10 @@ fn light(p: &P, s: &Session, subject: &[f32], y: &[f32], w: usize, h: usize) -> 
             // a dark subject on a bright ground needs light, a bright one only a calmer ground
             let against = smooth(off - on, 0.02, 0.30);
             let short = 2.4 * (0.50 / (on + 0.055)).log2();
-            let lift = 0.16 + against * (0.35 + 0.35 * short.clamp(0.0, 2.0));
+            let lift = 0.16 + against * (0.25 + 0.19 * short.clamp(0.0, 2.0).powi(2));
             let lift = lift * (1.0 - smooth(on, 0.58, 0.80));
-            let calm = 0.20 + 0.18 * smooth(off, 0.45, 0.8);
+            // beside a dark subject the quiet ground itself would read as a glow around it
+            let calm = (0.20 + 0.18 * smooth(off, 0.45, 0.8)) * (1.0 - 0.75 * against);
             // light follows the outline closely, the quiet around it fades in too slowly to be seen as a glow
             let edge = w.max(h) as f32;
             let near = blur(subject, w, h, edge * 0.008);
@@ -1051,8 +1052,9 @@ fn light(p: &P, s: &Session, subject: &[f32], y: &[f32], w: usize, h: usize) -> 
             let patch = blur(y, w, h, edge * 0.02);
             let rim = 0.14 * w.min(h) as f32;
             for k in 0..w * h {
-                let q = 0.8 * subject[k] + 0.2 * near[k];
-                let ground = (1.0 - q) * (1.0 - (1.2 * far[k]).min(1.0));
+                // nothing outside the outline gets brighter: a thin dark edge goes unseen, a bright one does not
+                let q = 0.9 * smooth(subject[k], 0.25, 0.85) + 0.1 * smooth(near[k], 0.5, 1.0);
+                let ground = (1.0 - q) * (1.0 - (0.9 * far[k]).min(1.0));
                 // paper white stays white
                 let tone = smooth(y[k], 0.05, 0.4) * (1.0 - smooth(y[k], 0.70, 0.90));
                 let (i, j) = (k % w, k / w);
