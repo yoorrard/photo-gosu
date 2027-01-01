@@ -63,6 +63,7 @@
 !/app/og.jpg
 !/app/fonts/
 !/app/fonts/edge-*.woff2
+!/app/fonts/poster.woff2
 !/app/demo/
 /app/demo/*
 !/app/demo/[lp][1-8][abdm].webp

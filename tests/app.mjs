@@ -52,7 +52,8 @@ async function open(name, options, run) {
   const page = await context.newPage(), problems = [];
   page.setDefaultTimeout(60000);
   page.on('console', (m) => m.type() === 'error' && !line.cut && problems.push(m.text()));
-  page.on('pageerror', (e) => problems.push(e.message));
+  // Safari's engine also reports as an error of the page that a file was out of reach, though the page expects that
+  page.on('pageerror', (e) => !(line.cut && /Load failed|\.webp/.test(e.message)) && problems.push(e.message));
   page.on('request', (r) => /^(https?|wss?):/.test(r.url()) && !r.url().startsWith(url) && problems.push(`asked ${r.url()}`));
   try {
     await page.goto(url);
@@ -89,9 +90,19 @@ const save = async (p) => {
   return [d.suggestedFilename(), file];
 };
 
-visit('front page shows a finished photo', {}, async (p) => {
+for (const [width, height] of [[390, 800], [844, 390], [1440, 900]]) visit(`front page ${width} x ${height}: a sharp photo with the headline in it`, { viewport: { width, height } }, async (p) => {
   await p.waitForFunction(() => document.querySelector('#table canvas.on') || document.querySelector('.still img')?.naturalWidth > 0);
   assert.ok(await p.isVisible('#pick'));
+  // read back in the frame it was drawn in: neighbours differ where there is detail, and the headline has a colour of its own
+  if (await p.locator('#table canvas').count()) await p.waitForFunction(() => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(() => {
+    const cv = document.querySelector('#table canvas'), s = Object.assign(document.createElement('canvas'), { width: cv.width, height: cv.height >> 1 }), x = s.getContext('2d');
+    x.drawImage(cv, 0, 0);
+    const d = x.getImageData(0, 0, s.width, s.height).data;
+    let rough = 0, ink = 0;
+    for (let i = 4; i < d.length; i += 4) (rough += Math.abs(d[i] - d[i - 4]) > 3), (ink += Math.abs(d[i] - 255) + Math.abs(d[i + 1] - 241) + Math.abs(d[i + 2] - 194) < 9);
+    ok(rough / (d.length / 4) > 0.01 && ink / (d.length / 4) > 0.03);
+  }))), null, { timeout: 30000 });
+  else if (BROWSER === 'chromium') assert.fail('no moving front page');
 });
 visit('front page with less motion', { reducedMotion: 'reduce' }, async (p) => {
   await p.waitForFunction(() => document.querySelector('.still img')?.naturalWidth > 0);

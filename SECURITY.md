@@ -27,7 +27,7 @@
 
 **배포하는 분께**
 
-- `vercel.json`과 `web/_headers`에 보안 헤더가 있습니다. GitHub Pages는 헤더를 지원하지 않아 페이지 안의 CSP만 적용되며, 다른 사이트가 이 앱을 액자처럼 끼워 넣는 것은 막지 못합니다.
+- `vercel.json`과 `web/_headers`, `tools/site.mjs`가 만드는 `site/_headers`에 보안 헤더가 있습니다. GitHub Pages는 헤더를 지원하지 않아 페이지 안의 CSP만 적용되며, 다른 사이트가 이 앱을 액자처럼 끼워 넣는 것은 막지 못합니다.
 
 ## 취약점 알리기
 

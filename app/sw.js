@@ -1,8 +1,8 @@
 // Works without a connection. Only the app's own files are kept; photos never pass through here.
 const VERSION = 'dev'; // stamped by tools/site.mjs
 const DIR = ''; // set when the app is packed: the versioned folder, whose files never change
-const OWN = ['app.css', 'app.js', 'front.js', 'zip.js', 'worker.js', 'licenses.txt', 'fonts/edge-400.woff2', 'fonts/edge-600.woff2',
-  'core/engine.js', 'core/gosu.wasm', 'core/tone.bin', 'core/basis.bin', 'core/subject.bin', 'core/frame.bin', 'core/level.bin', 'core/turn.bin', 'demo/try.jpg', ...['l', 'p'].flatMap((s) => ['a', 'b', 'd'].map((k) => `demo/${s}1${k}.webp`))];
+const OWN = ['app.css', 'app.js', 'front.js', 'zip.js', 'worker.js', 'licenses.txt', 'fonts/edge-400.woff2', 'fonts/edge-600.woff2', 'fonts/poster.woff2',
+  'core/engine.js', 'core/gosu.wasm', 'core/tone.bin', 'core/basis.bin', 'core/subject.bin', 'core/frame.bin', 'core/level.bin', 'core/turn.bin', 'demo/try.jpg', ...['l', 'p'].flatMap((s) => ['a', 'b', 'd', 'm'].map((k) => `demo/${s}1${k}.webp`))];
 const TOP = ['./', 'manifest.webmanifest', 'icon.svg', 'icon-192.png'];
 const MINE = 'gosu-app-', CACHE = MINE + VERSION;
 

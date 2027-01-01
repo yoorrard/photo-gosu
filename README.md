@@ -8,9 +8,11 @@
 
 ## 바로 쓰기
 
+**웹 주소로 쓰기.** <https://yoorrard.github.io/photo-gosu/> 를 열고 사진을 고르면 됩니다. 휴대폰 홈 화면에 추가하면 앱처럼 열리고 오프라인에서도 동작합니다.
+
 **파일 하나로 쓰기.** [web/photo-gosu.html](web/photo-gosu.html) 페이지에서 내려받기(Download raw file) 단추를 누르고, 받은 파일을 두 번 누르면 브라우저에서 열립니다. 컴퓨터에서 인터넷을 끊어도 그대로 동작합니다. 배경 흐림만 빠져 있습니다.
 
-**웹 주소로 쓰기.** 이 저장소를 복사(fork)한 뒤 GitHub Pages를 켜면 휴대폰에서도 쓸 수 있는 나만의 주소가 생깁니다. 순서는 [배포하기](docs/developers.md#배포하기)에 있습니다. 휴대폰 홈 화면에 추가하면 앱처럼 열리고 오프라인에서도 동작합니다.
+**내 주소로 쓰기.** 이 저장소를 복사(fork)한 뒤 GitHub Pages를 켜면 같은 앱이 내 주소로 열립니다. 순서는 [배포하기](docs/developers.md#배포하기)에 있습니다.
 
 최신 Chrome, Edge, Firefox와 Safari 16.4 이상을 지원합니다.
 

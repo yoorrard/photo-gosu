@@ -34,9 +34,10 @@ MODELS
       starting from MobileNetV3-Small in timm by Ross Wightman. Apache License 2.0. Modified.
       https://github.com/huggingface/pytorch-image-models
 
-FONT
+FONTS
 
   Gosu Edge is a renamed subset of IBM Plex Sans KR by IBM Corp. SIL Open Font License 1.1, text below.
+  Gosu Poster is a renamed subset of Pretendard by Kil Hyung-jin. SIL Open Font License 1.1, text below.
 
 RUST LIBRARIES IN gosu.wasm
 
@@ -278,6 +279,11 @@ limitations under the License.
 IBM Plex Sans KR
 
 Copyright (c) 2017 IBM Corp. with Reserved Font Name "Plex"
+
+Pretendard
+
+Copyright (c) 2021, Kil Hyung-jin (https://github.com/orioncactus/pretendard),
+with Reserved Font Name Pretendard.
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:

@@ -4,7 +4,8 @@
 
 ```
 core/       Rust 엔진. 사진 해석, 신경망 실행, 현상, 저장
-web/        웹앱. 빌드 도구 없이 그대로 서비스할 수 있는 정적 파일
+app/        웹 주소로 여는 앱의 화면. 엔진과 모델은 web/core의 것을 씁니다
+web/        가벼운 웹앱과 한 파일 버전. 빌드 도구 없이 그대로 서비스할 수 있는 정적 파일
 web/core/   컴파일된 엔진(gosu.wasm), 모델, JavaScript 연결부(engine.js)
 cli/        명령줄 도구와 Node 연결부
 python/     Python 연결부
@@ -67,9 +68,9 @@ Python은 저장소를 받은 뒤 `pip install wasmtime`만 하면 됩니다. �
 **GitHub Pages**
 
 1. 저장소의 Settings → Pages에서 Source를 **GitHub Actions**로 고릅니다.
-2. Actions → **Publish web app** → **Run workflow**를 누릅니다.
+2. Actions → **Publish app** → **Run workflow**를 누릅니다. 1~2분 뒤 `https://<계정>.github.io/<저장소>/`에서 앱이 열립니다. 앱을 고친 뒤에도 이 단추를 다시 누르면 됩니다.
 
-**Cloudflare Pages, Netlify, Vercel**은 저장소를 연결하고 게시할 폴더를 `web`으로 정하면 됩니다. 빌드 명령은 비워 둡니다. 보안 헤더는 `web/_headers`와 `vercel.json`에 들어 있습니다. 이용자가 많아질 것 같으면 정적 파일 전송량에 요금이 없는 Cloudflare를 권합니다.
+**Cloudflare Pages, Netlify**는 저장소를 연결하고 빌드 명령을 `node tools/site.mjs`, 게시할 폴더를 `site`로 정하면 됩니다. 보안 헤더는 이 명령이 `site/_headers`에 함께 만듭니다. `web` 폴더의 가벼운 웹앱은 빌드 없이 그대로 올릴 수 있고, Vercel은 `vercel.json`에 따라 이 웹앱을 올립니다. 이용자가 많아질 것 같으면 정적 파일 전송량에 요금이 없는 Cloudflare를 권합니다.
 
 서버가 하는 일은 파일을 내려 주는 것뿐입니다. 이용자가 늘어도 사진 처리 비용이 생기지 않습니다.
 
@@ -89,8 +90,13 @@ npm test
 npm run test:web
 ```
 
+```bash
+npm run test:app
+```
+
 - `build`는 엔진을 컴파일해 `web/core`에 넣고, 오프라인 저장용 버전을 새로 찍고, 한 파일 버전 `web/photo-gosu.html`을 만듭니다. 웹 파일을 고친 뒤에는 `node tools/build.mjs --no-rust`를 꼭 실행하세요.
-- `test:web`은 [Playwright](https://playwright.dev)가 설치되어 있어야 합니다.
+- `node tools/site.mjs`는 `app/`과 `web/core/`를 합쳐 `site/`에 배포할 파일을 만듭니다. `test:app`은 이 명령을 먼저 실행하고, GitHub Pages처럼 하위 폴더에 헤더 없이 올린 상태로 시험합니다.
+- `test:web`과 `test:app`은 [Playwright](https://playwright.dev)가 설치되어 있어야 합니다.
 - 화면 글을 바꿔 새로운 글자가 들어가면 `tools/font.py`로 글꼴을 다시 만듭니다.
 - `.gitignore`는 허용한 경로만 올립니다. 새 파일을 추가하면 이 목록에도 넣어 주세요. 개인 사진이 실수로 올라가는 일을 막기 위해서입니다.
 
