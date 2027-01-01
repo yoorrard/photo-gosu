@@ -241,3 +241,26 @@ test('command line writes new files and never overwrites', () => {
     rmSync(out, { recursive: true });
   }
 });
+
+test('a photo lying on its side is stood up, one that stands is left alone', () => {
+  const photo = readFileSync(new URL('../web/demo/c-b.jpg', import.meta.url));
+  for (const [lie, want] of [[1, 1], [6, 8], [8, 6]]) {
+    full.open(photo, lie);
+    const { data } = full.render({}, { format: 'jpeg', quality: 92 });
+    assert.equal(full.open(data).turned, want, `turned by ${lie}`);
+    assert.equal(full.open(data, 1).turned, 1);
+  }
+});
+
+test('less glare takes white light off a coloured surface and leaves white things alone', () => {
+  const w = 240, h = 160, px = new Uint8Array(w * h * 4).fill(255);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const shine = 130 * Math.exp(-((x - 60) ** 2 + (y - 80) ** 2) / 80);
+    px.set(x < 120 ? [40 + shine, 110 + shine, 30 + shine, 255] : [235, 235, 235, 255], (y * w + x) * 4);
+  }
+  full.openPixels(px, w, h, 1);
+  const at = (r, x, y) => [...r.data.slice((y * r.width + x) * 4, (y * r.width + x) * 4 + 3)], off = full.render({}, { format: 'rgba' }), on = full.render({ sheen: 1 }, { format: 'rgba' });
+  const red = (r) => at(r, 60, 80)[0];
+  assert.ok(red(on) < red(off) - 25, `${red(off)} -> ${red(on)}`);
+  for (const x of [20, 200]) at(on, x, 20).forEach((v, k) => assert.ok(Math.abs(v - at(off, x, 20)[k]) <= 2));
+});

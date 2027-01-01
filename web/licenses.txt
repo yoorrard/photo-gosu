@@ -29,7 +29,7 @@ MODELS
       https://github.com/xuebinqin/U-2-Net
   Distance: Depth Anything V2 Small by Lihe Yang and others. Apache License 2.0. Converted, weights in 8 bit.
       https://github.com/DepthAnything/Depth-Anything-V2
-  Automatic developing and framing: trained for this project on public domain and CC0 photos from PD12M (Source.Plus),
+  Automatic developing, framing, level and direction: trained for this project on public domain and CC0 photos from PD12M (Source.Plus),
       https://huggingface.co/datasets/Spawning/PD12M
       starting from MobileNetV3-Small in timm by Ross Wightman. Apache License 2.0. Modified.
       https://github.com/huggingface/pytorch-image-models

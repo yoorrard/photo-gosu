@@ -11,6 +11,7 @@ function fresh() {
   g.load(2, parts.subject);
   g.load(4, parts.frame);
   g.load(5, parts.level);
+  g.load(6, parts.turn);
   if (parts.depth) g.load(3, parts.depth, 294, 294);
 }
 
@@ -35,7 +36,7 @@ async function viaBrowser(file, turn, limit) {
   return k < 1;
 }
 
-async function open({ file, turn = 1 }) {
+async function open({ file, turn = 0 }) {
   photo = null;
   g.close();
   let reduced = false;
@@ -58,6 +59,7 @@ const ops = {
   },
   open,
   render: ({ params, edge, format, quality }) => g.render(params, { edge, format, quality }),
+  framing: ({ params }) => g.framing(params),
   compose: ({ params, ratio }) => g.compose(params, ratio),
   frames: ({ params }) => g.frames(params, 3),
   /** manner of another photo; read beside the open one, which stays as it is */

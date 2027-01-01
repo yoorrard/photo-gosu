@@ -4,17 +4,17 @@
 export const PARAMS = [
   'strength', 'exposure', 'contrast', 'highlights', 'shadows', 'warmth', 'tint', 'saturation', 'clarity',
   'sharpen', 'denoise', 'subject', 'vignette', 'blur', 'focusX', 'focusY', 'look', 'lookAmount', 'grain',
-  'angle', 'cropX0', 'cropY0', 'cropX1', 'cropY1', 'upright', 'glow',
+  'angle', 'cropX0', 'cropY0', 'cropX1', 'cropY1', 'upright', 'glow', 'sheen',
 ];
 export const NEUTRAL = {
   strength: 1, exposure: 0, contrast: 0, highlights: 0, shadows: 0, warmth: 0, tint: 0, saturation: 0, clarity: 0,
   sharpen: 0, denoise: 0, subject: 0, vignette: 0, blur: 0, focusX: -1, focusY: -1, look: 0, lookAmount: 0, grain: 0,
-  angle: 0, cropX0: 0, cropY0: 0, cropX1: 1, cropY1: 1, upright: 0, glow: 0,
+  angle: 0, cropX0: 0, cropY0: 0, cropX1: 1, cropY1: 1, upright: 0, glow: 0, sheen: 0,
 };
 export const LOOKS = ['signature', 'natural', 'airy', 'film', 'cinema', 'golden', 'vivid', 'silver', 'noir', 'calm', 'cool', 'dawn', 'vintage', 'pastel', 'forest', 'neon', 'sepia'];
 /** `look` number that follows another photo: pass its `measure()` numbers as `like` */
 export const LIKE = 32;
-const FACTS = ['width', 'height', 'noise', 'softness', 'tilt', 'tiltTrust', 'subjectTrust', 'focusX', 'focusY', 'clipped', 'mono', 'deep', 'lean', 'leanTrust'];
+const FACTS = ['width', 'height', 'noise', 'softness', 'tilt', 'tiltTrust', 'subjectTrust', 'focusX', 'focusY', 'clipped', 'mono', 'deep', 'lean', 'leanTrust', 'turned'];
 const FORMAT = { rgba: 0, jpeg: 1, png: 2, png16: 3, original: 4 };
 const ERRORS = { 1: 'unsupported', 2: 'too-large', 3: 'corrupt', 4: 'color', 5: 'encode', 6: 'empty' };
 
@@ -34,7 +34,7 @@ export class Gosu {
     this.auto = null;
   }
 
-  static async create({ wasm, tone, basis, subject, frame, level }) {
+  static async create({ wasm, tone, basis, subject, frame, level, turn }) {
     const module = wasm instanceof WebAssembly.Module ? wasm : await WebAssembly.compile(wasm);
     const g = new Gosu(module);
     if (tone) g.load(0, tone);
@@ -42,6 +42,7 @@ export class Gosu {
     if (subject) g.load(2, subject);
     if (frame) g.load(4, frame);
     if (level) g.load(5, level);
+    if (turn) g.load(6, turn);
     return g;
   }
 
@@ -69,12 +70,12 @@ export class Gosu {
   }
 
   /** JPEG, PNG (8/16 bit), WebP or HEIC bytes. `turn` is an extra EXIF style orientation (1-8). */
-  open(bytes, turn = 1) {
+  open(bytes, turn = 0) {
     return this.#opened(this.#send(bytes, (p, n) => this.x.g_open(p, n, turn)));
   }
 
   /** Pixels already decoded by the host, e.g. AVIF through a canvas. */
-  openPixels(rgba, w, h, turn = 1) {
+  openPixels(rgba, w, h, turn = 0) {
     return this.#opened(this.#send(rgba, (p, n) => this.x.g_open_rgba(p, n, w, h, turn)));
   }
 
@@ -111,6 +112,20 @@ export class Gosu {
     if (!p) return null;
     const [cropX0, cropY0, cropX1, cropY1, gain, mark] = new Float32Array(this.x.memory.buffer, p, 6);
     return { cropX0, cropY0, cropX1, cropY1, gain, mark };
+  }
+
+  /** The frame to use by itself: the photo's own shape where that gains enough, another shape only where it is clearly better still.
+   *  @returns {{cropX0:number,cropY0:number,cropX1:number,cropY1:number,gain:number,mark:number,ratio:number}|null} */
+  framing(params = {}) {
+    const wide = this.facts?.width >= this.facts?.height, own = this.compose(params, 0);
+    if (!own) return null;
+    const whole = own.mark - own.gain;
+    let best = own.gain >= 1.5 ? { ...own, ratio: 0 } : null;
+    for (const ratio of wide ? [0.8, 1, 1.5, 16 / 9] : [0.8, 1, 2 / 3, 9 / 16]) {
+      const f = this.compose(params, ratio);
+      if (f && f.mark - whole >= 1.5 && f.mark >= (best?.ratio ? best.mark : own.mark + 0.8)) best = { ...f, gain: f.mark - whole, ratio };
+    }
+    return best;
   }
 
   /** Up to `n` clearly different frames for the photo, best first. */

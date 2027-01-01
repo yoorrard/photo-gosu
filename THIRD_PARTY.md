@@ -6,7 +6,7 @@ Full licence texts are in [web/licenses.txt](web/licenses.txt), which is also pa
 |---|---|---|
 | [U²-Net-p](https://github.com/xuebinqin/U-2-Net), subject outline | `web/core/subject.gsu` | Apache-2.0, converted, 16-bit weights |
 | [Depth Anything V2 **Small**](https://github.com/DepthAnything/Depth-Anything-V2), distance | `web/core/depth.gsu` | Apache-2.0, converted, 8-bit weights. The larger versions are non-commercial and are not used |
-| [timm](https://github.com/huggingface/pytorch-image-models) MobileNetV3-Small, starting point of the automatic developing model of the framing judge and of the level reader | `web/core/tone.gsu`, `web/core/frame.gsu`, `web/core/level.gsu` | Apache-2.0, retrained |
+| [timm](https://github.com/huggingface/pytorch-image-models) MobileNetV3-Small, starting point of the automatic developing model, of the framing judge and of the model that stands photos up | `web/core/tone.gsu`, `web/core/frame.gsu`, `web/core/turn.gsu` | Apache-2.0, retrained |
 | [Pretendard](https://github.com/orioncactus/pretendard), subset renamed "Gosu Sans" | `web/fonts/gosu-sans.woff2` | SIL OFL 1.1 |
 | Rust crates in `gosu.wasm`, see `core/Cargo.lock` | `web/core/gosu.wasm` | MIT, Apache-2.0, BSD-3-Clause, Zlib, 0BSD or IJG |
 

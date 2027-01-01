@@ -25,8 +25,8 @@ tests/      시험
 import { Gosu } from './core/engine.js';
 
 const bytes = async (name) => new Uint8Array(await (await fetch(`./core/${name}`)).arrayBuffer());
-const [wasm, tone, basis, subject, frame, level] = await Promise.all(['gosu.wasm', 'tone.gsu', 'basis.bin', 'subject.gsu', 'frame.gsu', 'level.gsu'].map(bytes));
-const gosu = await Gosu.create({ wasm, tone, basis, subject, frame, level });
+const [wasm, tone, basis, subject, frame, level, turn] = await Promise.all(['gosu.wasm', 'tone.gsu', 'basis.bin', 'subject.gsu', 'frame.gsu', 'level.gsu', 'turn.gsu'].map(bytes));
+const gosu = await Gosu.create({ wasm, tone, basis, subject, frame, level, turn });
 
 gosu.open(new Uint8Array(await file.arrayBuffer()));
 const preview = gosu.render(gosu.auto, { edge: 1200, format: 'rgba' }); // { data, width, height }
@@ -43,6 +43,8 @@ CSP를 쓰는 사이트라면 `script-src`에 `'wasm-unsafe-eval'`이 필요합�
 - `gosu.facts`에는 크기, 노이즈, 기울기, 주인공 위치 같은 측정값이 있습니다.
 - `edge`는 결과의 긴 변입니다. 0이면 원래 크기입니다.
 - 형식은 `rgba`, `jpeg`, `png`, `png16`, `original`(보정 전 화면)입니다.
+- `gosu.open(사진)`은 누운 사진을 스스로 세우고 `gosu.facts.turned`에 EXIF 방향 값으로 알려 줍니다. `gosu.open(사진, 1)`은 그대로 엽니다.
+- `gosu.framing(설정)`은 자르기 범위와 비율을 함께 고릅니다. 지금 구도보다 뚜렷하게 나을 때만 값을 돌려주고 아니면 `null`입니다.
 - `gosu.compose(설정, 비율)`은 권하는 자르기 범위를 돌려줍니다. 비율은 가로 ÷ 세로이고 0이면 원본 비율입니다. `gosu.render({ ...gosu.auto, ...gosu.compose(gosu.auto, 4 / 5) })`처럼 씁니다.
 - 실패하면 `GosuError`가 나고 `code`가 `unsupported`, `too-large`, `corrupt`, `color`, `encode`, `empty` 중 하나입니다.
 - 배경 흐림을 쓰려면 `depth.gsu`(24.6 MB)를 받아 `gosu.load(3, depth, 294, 294)`로 넣고 `blur`를 0보다 크게 줍니다.
@@ -103,5 +105,6 @@ npm run test:web
 5. `collect.py`, `compose.py`, `export_compose.py` 공개 사진 수백만 장에서 완성도 높은 사진을 골라 구도 추천 모델(`frame.gsu`)을 학습합니다. 사진가가 정한 틀은 좋은 예, 같은 사진을 아무렇게나 자르거나 기울인 것은 나쁜 예입니다.
 
 6. `level.py`, `export_level.py` 평범한 공개 사진 17,010장에서 선의 방향을 부분별로 세고, 그 통계로 사진이 몇 도 기울었는지 읽는 수평 모델(`level.gsu`)을 학습합니다. 완성된 사진 300장을 1.5~6도 돌려 시험하면 52장이 나아지고 3장이 나빠지며, 기준이 될 선이 없는 나머지는 그대로 둡니다. 돌리지 않은 300장 가운데 30장은 1도 안팎으로 바로잡습니다.
+7. `turn.py`, `export_turn.py` 옆으로 누운 사진을 알아보는 모델(`turn.gsu`)을 공개 사진 32,396장으로 학습합니다. 확신이 설 때만 세웁니다. 바로 선 사진과 누운 사진을 합친 528장에서 잘못 돌린 것은 없었고, 누운 68장 중 24장을 세웠습니다.
 
 사용 조건이 자유로운 사진만 쓰면 결과 모델도 자유롭게 배포할 수 있습니다.

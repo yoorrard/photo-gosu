@@ -20,12 +20,12 @@ from wasmtime import Config, Engine, Instance, Module, Store
 CORE = Path(__file__).resolve().parent.parent / "web" / "core"
 PARAMS = (
     "strength exposure contrast highlights shadows warmth tint saturation clarity sharpen denoise subject vignette blur "
-    "focusX focusY look lookAmount grain angle cropX0 cropY0 cropX1 cropY1 upright glow"
+    "focusX focusY look lookAmount grain angle cropX0 cropY0 cropX1 cropY1 upright glow sheen"
 ).split()
 NEUTRAL = {**dict.fromkeys(PARAMS, 0.0), "strength": 1.0, "focusX": -1.0, "focusY": -1.0, "cropX1": 1.0, "cropY1": 1.0}
 LOOKS = "signature natural airy film cinema golden vivid silver noir calm cool dawn vintage pastel forest neon sepia".split()
 LIKE = 32  # the `look` that follows another photo: give the numbers from measure() as `like`
-FACTS = "width height noise softness tilt tiltTrust subjectTrust focusX focusY clipped mono deep lean leanTrust".split()
+FACTS = "width height noise softness tilt tiltTrust subjectTrust focusX focusY clipped mono deep lean leanTrust turned".split()
 FORMATS = {"rgba": 0, "jpeg": 1, "png": 2, "png16": 3, "original": 4}
 ERRORS = {1: "unsupported", 2: "too-large", 3: "corrupt", 4: "color", 5: "encode", 6: "empty"}
 
@@ -43,7 +43,7 @@ class Gosu:
         self._x = Instance(self._s, Module.from_file(engine, str(Path(core) / "gosu.wasm")), []).exports(self._s)
         self._m = self._x["memory"]
         self.facts = self.auto = None
-        parts = [(0, "tone.gsu", 0), (1, "basis.bin", 0), (2, "subject.gsu", 0), (4, "frame.gsu", 0), (5, "level.gsu", 0)] + ([(3, "depth.gsu", 294)] if lens else [])
+        parts = [(0, "tone.gsu", 0), (1, "basis.bin", 0), (2, "subject.gsu", 0), (4, "frame.gsu", 0), (5, "level.gsu", 0), (6, "turn.gsu", 0)] + ([(3, "depth.gsu", 294)] if lens else [])
         for kind, name, size in parts:
             if self._send((Path(core) / name).read_bytes(), lambda p, n: self._call("g_model", kind, p, n, size, size)):
                 raise GosuError("model")
@@ -63,8 +63,9 @@ class Gosu:
         if code:
             raise GosuError(ERRORS.get(code, "unknown"))
 
-    def open(self, data, turn=1):
-        """JPEG, PNG, WebP or HEIC bytes. Returns what was measured; suggestions are in `auto`."""
+    def open(self, data, turn=0):
+        """JPEG, PNG, WebP or HEIC bytes. Returns what was measured; suggestions are in `auto`.
+        A photo that clearly lies on its side is stood up; `turn` 1 leaves it as it is."""
         self._check(self._send(bytes(data), lambda p, n: self._call("g_open", p, n, turn)))
         n = len(FACTS) + len(PARAMS)
         at = self._call("g_info")

@@ -25,7 +25,8 @@ pub struct Models {
     pub subject: Option<Model>,
     pub depth: Vec<(usize, usize, Model)>,
     pub frame: Option<Model>, // judge of framing
-    pub level: Option<Level>, // reads how far the camera was turned
+    pub level: Option<Level>,
+    pub turn: Option<Model>, // reads how far the camera was turned
 }
 
 /// Three planes of encoded values.
@@ -934,6 +935,7 @@ struct Maps<'a> {
     ev: Vec<f32>,
     bg: Option<lens::Layer>,
     glow: Option<(f32, [Vec<f32>; 3])>,
+    sheen: Option<(f32, [Vec<f32>; 5])>,
 }
 
 const SLAB: usize = 192;
@@ -1015,7 +1017,8 @@ fn render_cut(s: &Session, c: &mut Cut, p: &P, deep: bool) -> Image {
     };
     let g = (p.glow + look.glow * p.look_amount).clamp(0.0, 1.0);
     let glow = (g > 0.0).then(|| (0.42 * g, scatter(c)));
-    let maps = Maps { cut: c, ev, bg, glow };
+    let sheen = (p.sheen > 0.0).then(|| (p.sheen, surface(c)));
+    let maps = Maps { cut: c, ev, bg, glow, sheen };
     let mut o8: Vec<u8> = Vec::new();
     let mut o16: Vec<u16> = Vec::new();
     if deep { o16.reserve_exact(w * h * 3) } else { o8.reserve_exact(w * h * 3) }
@@ -1109,6 +1112,81 @@ fn scatter(c: &Cut) -> [Vec<f32>; 3] {
         near.iter().zip(&far).map(|(n, f)| 0.55 * n + 0.45 * f * FAR[i]).collect()
     })
 }
+
+/// How full a colour is: 1/3 for grey, more for anything coloured. White light on top pulls it down.
+fn fullness(l: [f32; 3]) -> (f32, f32) {
+    let sum = l[0] + l[1] + l[2] + 1e-4;
+    (l[0].max(l[1]).max(l[2]) / sum, sum)
+}
+
+/// Share of red and green in the colour once its white part is taken out.
+fn hue(l: [f32; 3]) -> [f32; 2] {
+    let low = l[0].min(l[1]).min(l[2]);
+    let d = l[0] + l[1] + l[2] - 3.0 * low + 1e-3;
+    [(l[0] - low) / d, (l[1] - low) / d]
+}
+
+/// The colour surfaces have around every place, told by their darker and fuller parts: fullness, how sure, light, hue.
+fn surface(c: &Cut) -> [Vec<f32>; 5] {
+    let n = c.w * c.h;
+    let r = (c.w.min(c.h) / 24).max(4);
+    let lin: Vec<[f32; 3]> = (0..n).map(|i| [0, 1, 2].map(|k| s2l(c.rgb[k][i]))).collect();
+    let light: Vec<f32> = lin.iter().map(|l| (l[0] + l[1] + l[2]) / 3.0).collect();
+    let near = boxf(&light, c.w, c.h, r, r);
+    let mut own: [Vec<f32>; 4] = std::array::from_fn(|_| vec![0.0; n]);
+    for i in 0..n {
+        let f = fullness(lin[i]).0;
+        let w = ((f - 0.36) / 0.06).clamp(0.0, 1.0) * (1.4 - light[i] / (near[i] + 1e-3)).clamp(0.02, 1.0) * (light[i] / 0.01).min(1.0);
+        let h = hue(lin[i]);
+        for (o, v) in own.iter_mut().zip([w, w * f, w * h[0], w * h[1]]) {
+            o[i] = v;
+        }
+    }
+    let [w, f, a, b] = own.map(|v| boxf(&v, c.w, c.h, r, r));
+    let per = |v: Vec<f32>| v.iter().zip(&w).map(|(v, w)| v / (w + 1e-6)).collect::<Vec<f32>>();
+    let (f, a, b) = (per(f), per(a), per(b));
+    [f, w.iter().map(|w| (w / 0.12).min(1.0)).collect(), boxf(&light, c.w, c.h, 2 * r, 2 * r), a, b]
+}
+
+/// Takes the white reflection off a coloured surface, as a polarising filter would. `m` is what `surface` says here.
+fn matte(c: [f32; 3], m: [f32; 5], amount: f32) -> [f32; 3] {
+    let l = c.map(s2l);
+    let (own, sum) = fullness(l);
+    let full = own.max(m[0]);
+    let low = l[0].min(l[1]).min(l[2]);
+    let h = hue(l);
+    let other = (h[0] - m[3]).abs() + (h[1] - m[4]).abs() + (h[0] + h[1] - m[3] - m[4]).abs();
+    // only what is brighter than its surroundings and has their colour
+    let k = amount * m[1] * ((sum / 3.0 / (m[2] + 1e-3) - 1.0) / 0.5).clamp(0.0, 1.0) * (1.0 - other / 0.5).clamp(0.0, 1.0);
+    if k <= 0.0 || full < 0.35 {
+        return c;
+    }
+    let white = ((full * sum - own * sum) / (3.0 * full - 1.0)).clamp(0.0, 0.92 * low);
+    l.map(|v| l2s((v - k * white).max(0.0)))
+}
+
+/// EXIF style turn that stands the photo up, 1 unless it clearly lies on its side.
+pub fn standing(im: &Image, net: &Model) -> u8 {
+    const SIZE: usize = 112;
+    let p = reduce(im, 2 * SIZE);
+    let see = |mirror: bool| {
+        let mut data = Vec::with_capacity(3 * SIZE * SIZE);
+        for c in &p.c {
+            let mut v = crate::filters::scale(c, p.w, p.h, SIZE, SIZE);
+            if mirror {
+                v.chunks_mut(SIZE).for_each(|r| r.reverse());
+            }
+            data.extend(v.iter().map(|v| (v - 0.45) / 0.25));
+        }
+        let o = net.run(vec![crate::nn::Tensor { shape: vec![1, 3, SIZE, SIZE], data }]);
+        [o[0].data[0], o[0].data[1], o[0].data[2], o[0].data[3]]
+    };
+    // the mirror image has to agree; upside down is not believed, nobody holds a camera that way
+    let (a, b) = (see(false), see(true));
+    let (ccw, cw) = ((a[1] * b[3]).sqrt(), (a[3] * b[1]).sqrt());
+    if ccw > SURE { 6 } else if cw > SURE { 8 } else { 1 }
+}
+const SURE: f32 = 0.90;
 
 /// Light direction a retoucher would add: lift the subject, quiet the surroundings, hold the corners.
 fn light(p: &P, s: &Session, subject: &[f32], y: &[f32], w: usize, h: usize) -> Vec<f32> {
@@ -1285,6 +1363,7 @@ fn develop(
     let mut rows = vec![vec![0f32; mw]; 5];
     let mut col = vec![[0f32; BINS + 1]; GRID];
     let mut line = vec![[0f32; 4]; w]; // base, base2, ev
+    let mut skin = vec![vec![0f32; mw]; if m.sheen.is_some() { 5 } else { 0 }];
     let mut mist = vec![vec![0f32; mw]; if m.glow.is_some() { 3 } else { 0 }];
     for y in y0..y1 {
         let f = ((y as f32 + 0.5) * mh as f32 / h as f32 - 0.5).clamp(0.0, (mh - 1) as f32);
@@ -1293,6 +1372,13 @@ fn develop(
         for (o, q) in rows.iter_mut().zip([&c.a, &c.b, &c.a2, &c.b2, &m.ev]) {
             for ((o, a), b) in o.iter_mut().zip(&q[j * mw..(j + 1) * mw]).zip(&q[j1 * mw..(j1 + 1) * mw]) {
                 *o = a + (b - a) * v;
+            }
+        }
+        if let Some((_, g)) = &m.sheen {
+            for (o, q) in skin.iter_mut().zip(g) {
+                for ((o, a), b) in o.iter_mut().zip(&q[j * mw..(j + 1) * mw]).zip(&q[j1 * mw..(j1 + 1) * mw]) {
+                    *o = a + (b - a) * v;
+                }
             }
         }
         if let Some((_, g)) = &m.glow {
@@ -1357,6 +1443,10 @@ fn develop(
             c = c.map(|v| (v * k).clamp(0.0, 1.0));
             if let Some(bg) = &m.bg {
                 c = bg.mix(c, x, y, w, h);
+            }
+            if let Some((k, _)) = &m.sheen {
+                let (i, i1, t) = hx[x];
+                c = matte(c, std::array::from_fn(|n| skin[n][i] + (skin[n][i1] - skin[n][i]) * t), *k);
             }
             if let Some((k, _)) = &m.glow {
                 let (i, i1, t) = hx[x];

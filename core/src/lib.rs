@@ -40,9 +40,10 @@ pub struct P {
     pub crop: [f32; 4],
     pub upright: f32,
     pub glow: f32,
+    pub sheen: f32, // how much of the white reflection on coloured surfaces is taken away
 }
 
-pub const PARAMS: usize = 26;
+pub const PARAMS: usize = 27;
 
 impl P {
     pub fn read(v: &[f32]) -> P {
@@ -73,6 +74,7 @@ impl P {
             crop: [g(20, 0.0, 1.0, 0.0), g(21, 0.0, 1.0, 0.0), g(22, 0.0, 1.0, 1.0), g(23, 0.0, 1.0, 1.0)],
             upright: g(24, -20.0, 20.0, 0.0),
             glow: g(25, 0.0, 1.0, 0.0),
+            sheen: g(26, 0.0, 1.0, 0.0),
         }
     }
     pub fn write(&self) -> [f32; PARAMS] {
@@ -80,7 +82,7 @@ impl P {
             self.strength, self.exposure, self.contrast, self.highlights, self.shadows, self.warmth, self.tint,
             self.saturation, self.clarity, self.sharpen, self.denoise, self.subject, self.vignette, self.blur,
             self.focus[0], self.focus[1], self.look, self.look_amount, self.grain, self.angle, self.crop[0],
-            self.crop[1], self.crop[2], self.crop[3], self.upright, self.glow,
+            self.crop[1], self.crop[2], self.crop[3], self.upright, self.glow, self.sheen,
         ]
     }
 }
@@ -110,15 +112,21 @@ pub fn auto(s: &mut Session) -> P {
             pair.push([o, luma(c)]);
         }
     }
+    let heart = heart(s, &l, im.w, im.h);
     l.sort_unstable_by(f32::total_cmp);
     let n = l.len() as f32;
     let (mean, chroma) = (l.iter().sum::<f32>() / n, chroma / n);
     let part = |t: f32| l.partition_point(|v| *v < t) as f32 / n;
     let (dark, bright) = (part(0.12), 1.0 - part(0.93));
     let night = (1.0 - smooth(l[l.len() / 2], 0.12, 0.22)) * (1.0 - smooth(mean, 0.20, 0.32));
-    let day = (1.0 - night) * ((0.45 - mean) * 2.4).clamp(0.0, 0.6) * (1.0 - smooth(bright, 0.07, 0.22));
+    // what the photo is about decides, not a bright window or cloud beside it; the renderer itself keeps those from burning out
+    let day = (1.0 - night) * ((0.50 - 0.7 * heart - 0.3 * mean) * 2.4).clamp(0.0, 0.8) * (1.0 - 0.3 * smooth(bright, 0.07, 0.22));
     let lamp = night * ((0.25 / mean.max(0.02)).log2() * 0.75).clamp(0.0, 1.0);
     p.shadows = (1.9 * (dark - 0.06)).clamp(0.0, 0.7) * (1.0 - 0.5 * night);
+    // glare and pale skies come down to where they show something; what was paper white in the photo stays white
+    let glare = pair.iter().filter(|p| p[1] > 0.86).count() as f32 / n;
+    let paper = 1.0 - pair.len() as f32 / n;
+    p.highlights = -0.6 * smooth(glare, 0.05, 0.30) * (1.0 - smooth(paper, 0.03, 0.20));
     // on a white ground the network can take a dark thing for the dark end of an overexposed photo
     let mut lost = 0.0;
     if pair.len() > l.len() / 50 {
@@ -133,6 +141,28 @@ pub fn auto(s: &mut Session) -> P {
     // dull colour gets some density back, a photo that is nearly grey on purpose stays so
     p.saturation = (1.0 - night) * ((0.075 - chroma) * 5.0).clamp(0.0, 0.25) * smooth(chroma, 0.008, 0.03);
     p
+}
+
+/// Mean brightness of the middle of the picture, and of the subject where one is found.
+fn heart(s: &Session, l: &[f32], w: usize, h: usize) -> f32 {
+    let (pw, ph) = (s.proxy.w, s.proxy.h);
+    let known = s.subject.len() == pw * ph && s.subject_trust > 0.5;
+    let (mut mid, mut own) = ([0f32, 1e-6], [0f32, 1e-6]);
+    for y in 0..h {
+        for x in 0..w {
+            let v = l[y * w + x];
+            if x * 5 >= w && x * 5 < w * 4 && y * 5 >= h && y * 5 < h * 4 {
+                mid = [mid[0] + v, mid[1] + 1.0];
+            }
+            if known {
+                let m = s.subject[(y * ph / h) * pw + x * pw / w];
+                own = [own[0] + m * v, own[1] + m];
+            }
+        }
+    }
+    let mid = mid[0] / mid[1];
+    // a subject too small to see says nothing about the whole
+    if known && own[1] > 0.03 * (w * h) as f32 { 0.5 * mid + 0.5 * own[0] / own[1] } else { mid }
 }
 
 fn first(s: &Session) -> P {
@@ -219,6 +249,7 @@ pub unsafe extern "C" fn g_model(kind: u32, p: *const u8, n: usize, w: usize, h:
             2 => s.models.subject = nn::Model::parse(b),
             4 => s.models.frame = nn::Model::parse(b),
             5 => s.models.level = engine::Level::parse(b),
+            6 => s.models.turn = nn::Model::parse(b),
             3 => {
                 if let Some(m) = nn::Model::parse(b) {
                     s.models.depth.push((w, h, m));
@@ -233,22 +264,26 @@ pub unsafe extern "C" fn g_model(kind: u32, p: *const u8, n: usize, w: usize, h:
             2 => s.models.subject.is_none() as i32,
             4 => s.models.frame.is_none() as i32,
             5 => s.models.level.is_none() as i32,
+            6 => s.models.turn.is_none() as i32,
             _ => 0,
         }
     })
 }
 
-fn start(r: Result<io::Image, io::Error>) -> i32 {
+fn start(r: Result<io::Image, io::Error>, turn: u32) -> i32 {
     match r {
         Ok(im) => with(|s| {
             s.session = None;
+            // 0 leaves it to the photo: one that clearly lies on its side is stood up
+            let turn = if turn == 0 { s.models.turn.as_ref().map_or(1, |m| engine::standing(&im, m)) } else { turn as u8 };
+            let im = io::upright(im, turn);
             let mut ses = Session::open(im, &s.models);
             let set = auto(&mut ses);
             ses.set = set.write();
             let (fx, fy) = ses.focus();
             s.info = vec![
                 ses.src.w as f32, ses.src.h as f32, ses.noise, ses.soft, ses.angle, ses.angle_trust, ses.subject_trust,
-                fx, fy, ses.clipped, ses.mono as u8 as f32, ses.src.deep() as u8 as f32, ses.up.0, ses.up.2,
+                fx, fy, ses.clipped, ses.mono as u8 as f32, ses.src.deep() as u8 as f32, ses.up.0, ses.up.2, turn.max(1) as f32,
             ];
             s.info.extend(set.write());
             s.session = Some(ses);
@@ -258,22 +293,22 @@ fn start(r: Result<io::Image, io::Error>) -> i32 {
     }
 }
 
-/// turn: extra EXIF style orientation 1..8 chosen by the user, applied after the stored one
+/// turn: extra EXIF style orientation 1..8 chosen by the user, applied after the stored one; 0 decides from the photo
 /// # Safety
 /// See `view`.
 #[no_mangle]
 pub unsafe extern "C" fn g_open(p: *const u8, n: usize, turn: u32) -> i32 {
-    start(io::decode(view(p, n)).map(|im| io::upright(im, turn as u8)))
+    start(io::decode(view(p, n)), turn)
 }
 
 /// # Safety
 /// See `view`.
 #[no_mangle]
 pub unsafe extern "C" fn g_open_rgba(p: *const u8, n: usize, w: usize, h: usize, turn: u32) -> i32 {
-    start(io::from_rgba(w, h, view(p, n)).map(|im| io::upright(im, turn as u8)))
+    start(io::from_rgba(w, h, view(p, n)), turn)
 }
 
-/// 14 facts about the open photo followed by `PARAMS` suggested settings.
+/// 15 facts about the open photo followed by `PARAMS` suggested settings.
 #[no_mangle]
 pub extern "C" fn g_info() -> *const f32 {
     with(|s| s.info.as_ptr())
