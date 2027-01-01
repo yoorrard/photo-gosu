@@ -31,3 +31,8 @@ jobs:
         env:
           PLAYWRIGHT_FROM: /tmp/pw/
           BROWSER: ${{ matrix.browser }}
+      - run: node tests/app.mjs
+        if: success() || failure()
+        env:
+          PLAYWRIGHT_FROM: /tmp/pw/
+          BROWSER: ${{ matrix.browser }}

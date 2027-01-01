@@ -16,6 +16,8 @@
   "scripts": {
     "test": "node --test tests/core.test.mjs",
     "test:web": "node tests/web.mjs",
+    "test:app": "node tests/app.mjs",
+    "site": "node tools/site.mjs",
     "build": "node tools/build.mjs"
   },
   "keywords": ["photo", "photo-editor", "image-enhancement", "wasm", "offline", "privacy"]

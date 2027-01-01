@@ -1,0 +1,10 @@
+Before and after pictures: public domain or CC0 photos from PD12M (https://huggingface.co/datasets/Spawning/PD12M), developed with Photo Gosu: automatic, and where named a filter and a light setting on top. l: wide screens, p: tall screens; a: after, b: before, d: distance.
+
+1  https://pd12m.s3.us-west-2.amazonaws.com/images/614a92ea-2c89-534e-bc11-17abff6ee35b.jpeg  automatic
+2  https://pd12m.s3.us-west-2.amazonaws.com/images/b7f1202c-6676-56c3-b1b5-ed4be7e6debb.jpeg  golden
+3  https://pd12m.s3.us-west-2.amazonaws.com/images/958945ff-1677-52ee-ac51-cf50b7fe9a2d.jpeg  cinema
+4  https://pd12m.s3.us-west-2.amazonaws.com/images/fd0e56ed-531e-5559-a330-e8b960294da1.jpeg  golden
+5  https://pd12m.s3.us-west-2.amazonaws.com/images/1b3eaa66-b09c-5eca-a21c-b9daf5977866.jpeg  golden
+6  https://pd12m.s3.us-west-2.amazonaws.com/images/f7264b6f-e2e6-55ad-9d3f-c0a3c521b11a.jpeg  neon
+7  https://pd12m.s3.us-west-2.amazonaws.com/images/48a48d02-5609-5f85-9bf5-2dbea2571e0a.jpeg  neon
+8  https://pd12m.s3.us-west-2.amazonaws.com/images/0414c161-d072-5323-96b8-b82b11b50c09.jpeg  golden

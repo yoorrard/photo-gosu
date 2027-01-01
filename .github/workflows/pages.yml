@@ -1,7 +1,7 @@
-# Publishes web/ on GitHub Pages. Runs only when someone starts it.
+# Publishes the app on GitHub Pages. Runs only when someone starts it.
 #   1. Settings > Pages > Source: GitHub Actions
-#   2. Actions > Publish web app > Run workflow
-name: Publish web app
+#   2. Actions > Publish app > Run workflow
+name: Publish app
 on: workflow_dispatch
 permissions:
   contents: read
@@ -16,9 +16,16 @@ jobs:
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/configure-pages@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - id: pages
+        uses: actions/configure-pages@v5
+      - run: node tools/site.mjs "$ADDRESS"
+        env:
+          ADDRESS: ${{ steps.pages.outputs.base_url }}
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: web
+          path: site
       - id: deploy
         uses: actions/deploy-pages@v4
