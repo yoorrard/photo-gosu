@@ -96,7 +96,14 @@ pub fn auto(s: &mut Session) -> P {
     let base = engine::measure(&was);
     let aim = s.aim.unwrap_or(base);
     s.made.wb = balance(&was, &base, &aim);
-    let aim = enrich(aim);
+    let (mut aim, mut weight) = (enrich(aim), WEIGHT);
+    // Half a photo of pure white is paper or a studio wall. There is nothing in it to bring back and grey would look dirty, and it
+    // shows how light the rest was: what stands on it is not made darker.
+    if base[2] > 0.98 {
+        for i in 0..5 {
+            (aim[i], weight[i]) = if base[i] > 0.98 { (base[i], 20.0) } else { (aim[i].max(0.95 * base[i]), WEIGHT[i]) };
+        }
+    }
     // the subject as it stands in the small print: its bright parts must keep their detail
     let body = if s.subject_trust > 0.5 && s.subject.len() == s.proxy.w * s.proxy.h {
         engine::remap(&s.subject, s.proxy.w, s.proxy.h, s.src.w, s.src.h, &view, view.w, view.h)
@@ -107,17 +114,30 @@ pub fn auto(s: &mut Session) -> P {
         let own: Vec<f32> = v.chunks_exact(3).zip(&body).filter(|t| *t.1 > 0.6).map(|t| luma(t.0)).collect();
         if own.len() * 150 > v.len() { engine::at(&own, 0.97) } else { 0.0 }
     };
+    // a subject may not be lit beyond this: faces first, but white fur on a sunny day may be white
     let own = lit(&was);
-    for turn in 0..4 {
+    let top = own.max(0.84 + 0.5 * (aim[4] - 0.84).max(0.0));
+    // print, compare, correct; a correction that made things worse is taken back and tried again at a smaller step
+    let (mut best, mut mark, mut plain, mut step) = (p, (f32::MAX, [0f32; 8], 0f32), None, 1.0);
+    for turn in 0..5 {
         let now = values(&engine::render(s, &p, PROOF, false));
         let m = engine::measure(&now);
-        steer(&mut p, &base, &m, &aim);
-        if own > 0.0 {
-            let over = stops(lit(&now), own.max(0.84)) * if turn == 0 { 0.0 } else { 1.0 };
-            p.exposure -= over.max(0.0).min(0.5);
+        let face = if own > 0.0 { lit(&now) } else { 0.0 };
+        let over = if face > top { stops(face, top) } else { 0.0 };
+        let off = (0..5).map(|i| weight[i] * stops(aim[i], m[i]).clamp(-3.0, 3.0).powi(2)).sum::<f32>() + FACE * over * over;
+        if off < mark.0 {
+            (best, mark) = (p, (off, m, face));
+        } else {
+            step *= 0.5;
         }
-        p.exposure = p.exposure.clamp(-2.0, 3.0);
+        if turn == 4 {
+            break;
+        }
+        let plain = plain.get_or_insert(m);
+        p = best;
+        steer(&mut p, plain, &mark.1, &aim, &weight, (mark.2, top), step);
     }
+    p = best;
     p
 }
 
@@ -160,7 +180,7 @@ fn stops(a: f32, b: f32) -> f32 {
 /// middle so that the photo stays as bright as it was meant. Flat photos get more of it than harsh ones.
 fn enrich(mut aim: [f32; 8]) -> [f32; 8] {
     let k = 1.0 + 0.32 - 0.18 * filters::smooth(aim[4] - aim[0], 0.55, 0.92);
-    let mid = aim[2].clamp(0.05, 0.95);
+    let mid = aim[2].clamp(0.05, 0.60);
     for v in &mut aim[..5] {
         *v = if *v < mid { mid * (*v / mid).max(0.0).powf(k) } else { 1.0 - (1.0 - mid) * ((1.0 - *v).max(0.0) / (1.0 - mid)).powf(k) };
     }
@@ -168,27 +188,33 @@ fn enrich(mut aim: [f32; 8]) -> [f32; 8] {
     aim
 }
 
-fn steer(p: &mut P, base: &[f32; 8], now: &[f32; 8], aim: &[f32; 8]) {
+fn steer(p: &mut P, base: &[f32; 8], now: &[f32; 8], aim: &[f32; 8], weight: &[f32; 5], (face, top): (f32, f32), step: f32) {
     use filters::smooth;
-    const WEIGHT: [f32; 5] = [0.35, 0.7, 1.4, 1.2, 1.4];
     const SMALL: [f32; 4] = [0.01, 0.25, 0.12, 0.12];
     let set = [p.exposure, p.contrast, p.highlights, p.shadows];
     let (mut a, mut b) = ([[0f32; 4]; 4], [0f32; 4]);
-    for i in 0..5 {
-        let (t, l) = (base[i], filters::s2l(now[i]).max(1e-4).cbrt());
+    let mut ask = |weight: f32, t: f32, now: f32, aim: f32| {
+        let l = filters::s2l(now).max(1e-4).cbrt();
+        // what each setting does to a tone, in stops
         let act = [
             1.0,
             0.7 * 2.6 * (l - 0.55) * (1.0 - l) * 3.0 / std::f32::consts::LN_2,
             0.9 * smooth(t, 0.45, 0.92),
             1.1 * (1.0 - smooth(t, 0.12, 0.62)) * smooth(t, 0.0, 0.06).max(0.35),
         ];
-        let off = stops(aim[i], now[i]).clamp(-3.0, 3.0);
+        let off = stops(aim, now).clamp(-3.0, 3.0);
         for j in 0..4 {
-            b[j] += WEIGHT[i] * act[j] * off;
+            b[j] += weight * act[j] * off;
             for k in 0..4 {
-                a[j][k] += WEIGHT[i] * act[j] * act[k];
+                a[j][k] += weight * act[j] * act[k];
             }
         }
+    };
+    for i in 0..5 {
+        ask(weight[i], base[i], now[i], aim[i]);
+    }
+    if face > top {
+        ask(FACE, face, face, top);
     }
     for j in 0..4 {
         a[j][j] += SMALL[j];
@@ -208,7 +234,8 @@ fn steer(p: &mut P, base: &[f32; 8], now: &[f32; 8], aim: &[f32; 8]) {
     for j in (0..4).rev() {
         d[j] = (b[j] - (j + 1..4).map(|k| a[j][k] * d[k]).sum::<f32>()) / a[j][j];
     }
-    p.exposure += d[0].clamp(-2.0, 2.0);
+    d.iter_mut().for_each(|d| *d *= step);
+    p.exposure = (p.exposure + d[0].clamp(-2.0, 2.0)).clamp(-2.0, 3.0);
     p.contrast = (p.contrast + d[1]).clamp(-0.5, 0.6);
     p.highlights = (p.highlights + d[2]).clamp(-0.95, 0.4);
     p.shadows = (p.shadows + d[3]).clamp(-0.5, 0.8);
@@ -217,6 +244,8 @@ fn steer(p: &mut P, base: &[f32; 8], now: &[f32; 8], aim: &[f32; 8]) {
 
 
 const PROOF: usize = 160;
+const WEIGHT: [f32; 5] = [0.35, 0.7, 1.4, 1.2, 1.4]; // how much each of the five tones matters
+const FACE: f32 = 4.0; // and a subject that burns
 
 fn luma(c: &[f32]) -> f32 {
     0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
@@ -237,7 +266,7 @@ fn first(s: &Session) -> P {
         sharpen: 0.70 * (1.0 - 0.5 * noisy),
         denoise: 1.0,
         subject: 0.90,
-        vignette: 0.26,
+        vignette: 0.26 * (1.0 - smooth(s.clipped, 0.10, 0.25)), // white paper has no corners to darken
         glow: if s.veil.is_some() { -0.95 } else { 0.0 },
         look: 0.0,
         look_amount: 1.0,

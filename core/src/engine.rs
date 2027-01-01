@@ -1202,7 +1202,7 @@ fn veil(net: &Model, p: &Planes) -> Option<(usize, usize, [Vec<f32>; 3])> {
     let out = net.run(vec![Tensor { shape: vec![1, 3, SIZE, SIZE], data }]);
     let d = &out.first().filter(|t| t.data.len() == 3 * SIZE * SIZE / 4)?.data;
     let (ow, oh, half) = (w.div_ceil(2), h.div_ceil(2), SIZE / 2);
-    let map: [Vec<f32>; 3] = std::array::from_fn(|c| (0..ow * oh).map(|i| d[(c * half + i / ow) * half + i % ow].max(0.0).powi(2)).collect());
+    let map: [Vec<f32>; 3] = std::array::from_fn(|c| (0..ow * oh).map(|i| d[(c * half + i / ow) * half + i % ow].max(0.0).powi(2) * 1.7).collect()); // where unsure the net says too little
     map.iter().flatten().any(|v| *v > 0.004).then_some((ow, oh, map))
 }
 

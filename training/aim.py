@@ -76,13 +76,16 @@ def harm(y):
     u = lambda lo, hi: torch.rand(b, 1, 1, 1) * (hi - lo) + lo
     hit = lambda p: (torch.rand(b, 1, 1, 1) < p).float()
     x = degrade(y)
+    # the ends are where they should be and only the middle is too dark or too light: a face in the shade under a white sky
+    t = luma(x).clamp_min(0.004)
+    x = (x * t ** (hit(0.35) * (torch.exp(u(-0.45, 0.85)) - 1))).clamp(0, 1)
     l = s2l(x)
     # far too little or too much light, a dark side against a bright one
     low = F.avg_pool2d(luma(l), 25, 1, 12, count_include_pad=False)
     cut = low.flatten(1).quantile(0.5, dim=1).view(b, 1, 1, 1)
     side = F.avg_pool2d((low < cut).float(), 9, 1, 4, count_include_pad=False)
-    back = hit(0.12)
-    l = l * (1 - back) + back * l * (side * u(0.2, 0.5) + (1 - side) * u(1.0, 1.5))
+    back = hit(0.25)
+    l = l * (1 - back) + back * l * (side * u(0.2, 0.7) + (1 - side) * u(1.0, 1.4))
     l = l * torch.exp2(hit(0.45) * u(-2.6, 1.7))
     x = l2s(l.clamp(0, 1))
     # flat and milky
