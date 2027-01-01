@@ -1,8 +1,13 @@
-# Publishes the app on GitHub Pages. Runs only when someone starts it.
-#   1. Settings > Pages > Source: GitHub Actions
-#   2. Actions > Publish app > Run workflow
+# Publishes the app on GitHub Pages once every test has passed on main. Can also be started by hand.
+#   1. Settings > Pages > Source: GitHub Actions (once)
+#   2. Push to main, or Actions > Publish app > Run workflow
 name: Publish app
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: [Tests]
+    types: [completed]
+    branches: [main]
 permissions:
   contents: read
   pages: write
@@ -10,12 +15,18 @@ permissions:
 concurrency: pages
 jobs:
   publish:
+    # a pull request from a copy of this repository can also call its branch main, so the event is checked too
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.repository.has_pages)
     runs-on: ubuntu-latest
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }} # exactly what was tested
       - uses: actions/setup-node@v4
         with:
           node-version: 22

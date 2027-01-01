@@ -12,6 +12,8 @@ function fresh() {
   g.load(4, parts.frame);
   g.load(5, parts.level);
   g.load(6, parts.turn);
+  g.load(7, parts.aim);
+  g.load(8, parts.glare);
   if (parts.depth) g.load(3, parts.depth, 294, 294);
 }
 

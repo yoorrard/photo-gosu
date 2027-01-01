@@ -963,4 +963,4 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 Photos on the front page
-  Public domain and CC0 photos from PD12M, developed with Photo Gosu: automatic, some with a filter and a light setting on top.
+  Public domain and CC0 photos from PD12M, developed with Photo Gosu, automatic only.

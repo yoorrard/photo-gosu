@@ -2,9 +2,9 @@
 // person or the hills in front. The next photos wait as they were taken. The nearest one grows, light runs through it from
 // the brightest and farthest part to the closest, and the headline grows out from behind. Nothing finished ever turns back.
 // demo/<l|p><n><a|b|d|m>: wide or tall screen; after, before, distance, and what stands in front of the headline.
-const N = 8, GROW = 1500, LIGHT = 2400, CYCLE = 6400;
+const N = 7, GROW = 1500, LIGHT = 2400, CYCLE = 6400;
 // the headline takes its tint from each photo: pale from its light, or dark where the sky behind it is bright
-const INK = ['fff1c2', 'ffe9c6', 'e4fff0', 'f6ffc4', 'ffe6f1', 'd3f3ff', '2a1003', 'f1f7ff'].map((c) => [0, 2, 4].map((i) => parseInt(c.slice(i, i + 2), 16) / 255));
+const INK = ['f9ffd0', 'fff1c2', 'ffe6f1', 'd3f3ff', 'ffe9c6', 'e4fff0', 'f1f7ff'].map((c) => [0, 2, 4].map((i) => parseInt(c.slice(i, i + 2), 16) / 255));
 const VS = `#version 300 es
 in vec2 p;uniform vec4 w;uniform vec2 s;out vec2 u;
 void main(){u=p;vec2 q=(w.xy+p*w.zw)/s*2.-1.;gl_Position=vec4(q.x,-q.y,0,1);}`;

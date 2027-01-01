@@ -39,7 +39,7 @@ pub struct P {
     pub angle: f32,
     pub crop: [f32; 4],
     pub upright: f32,
-    pub glow: f32,
+    pub glow: f32, // light around bright things: added above 0, taken away below
     pub sheen: f32, // how much of the white reflection on coloured surfaces is taken away
 }
 
@@ -73,7 +73,7 @@ impl P {
             angle: g(19, -15.0, 15.0, 0.0),
             crop: [g(20, 0.0, 1.0, 0.0), g(21, 0.0, 1.0, 0.0), g(22, 0.0, 1.0, 1.0), g(23, 0.0, 1.0, 1.0)],
             upright: g(24, -20.0, 20.0, 0.0),
-            glow: g(25, 0.0, 1.0, 0.0),
+            glow: g(25, -1.0, 1.0, 0.0),
             sheen: g(26, 0.0, 1.0, 0.0),
         }
     }
@@ -87,100 +87,158 @@ impl P {
     }
 }
 
-/// Settings a careful retoucher would start from for this photo.
+/// Settings a careful retoucher would start from for this photo. The network that reads the finished state says where its tones
+/// and its colour should lie; the photo is printed small, compared with that and corrected until it gets there.
 pub fn auto(s: &mut Session) -> P {
-    use filters::smooth;
     let mut p = first(s);
-    // look at a small print of that, then decide how much light and colour it still needs
-    let im = engine::render(s, &p, 160, false);
-    let io::Px::U8(v) = &im.px else { return p };
-    let was = engine::reframe(&s.src, &engine::View::new(s.src.w, s.src.h, &p, 160));
-    let o: Vec<f32> = match &was.px {
-        io::Px::U8(o) => o.iter().map(|v| *v as f32 / 255.0).collect(),
-        io::Px::U16(o) => o.iter().map(|v| *v as f32 / 65535.0).collect(),
+    let view = engine::View::new(s.src.w, s.src.h, &p, PROOF);
+    let was = values(&engine::reframe(&s.src, &view));
+    let base = engine::measure(&was);
+    let aim = s.aim.unwrap_or(base);
+    s.made.wb = balance(&was, &base, &aim);
+    let aim = enrich(aim);
+    // the subject as it stands in the small print: its bright parts must keep their detail
+    let body = if s.subject_trust > 0.5 && s.subject.len() == s.proxy.w * s.proxy.h {
+        engine::remap(&s.subject, s.proxy.w, s.proxy.h, s.src.w, s.src.h, &view, view.w, view.h)
+    } else {
+        Vec::new()
     };
-    let luma = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-    let mut chroma = 0.0;
-    let mut l: Vec<f32> = Vec::with_capacity(v.len() / 3);
-    let mut pair = Vec::with_capacity(v.len() / 3); // before and after, without the paper-white parts
-    for (c, o) in v.chunks_exact(3).zip(o.chunks_exact(3)) {
-        let (c, o) = ([c[0], c[1], c[2]].map(|v| v as f32 / 255.0), luma([o[0], o[1], o[2]]));
-        let [_, a, b] = color::oklab(c);
-        chroma += (a * a + b * b).sqrt();
-        l.push(luma(c));
-        if o < 0.9 {
-            pair.push([o, luma(c)]);
+    let lit = |v: &[f32]| {
+        let own: Vec<f32> = v.chunks_exact(3).zip(&body).filter(|t| *t.1 > 0.6).map(|t| luma(t.0)).collect();
+        if own.len() * 150 > v.len() { engine::at(&own, 0.97) } else { 0.0 }
+    };
+    let own = lit(&was);
+    for turn in 0..4 {
+        let now = values(&engine::render(s, &p, PROOF, false));
+        let m = engine::measure(&now);
+        steer(&mut p, &base, &m, &aim);
+        if own > 0.0 {
+            let over = stops(lit(&now), own.max(0.84)) * if turn == 0 { 0.0 } else { 1.0 };
+            p.exposure -= over.max(0.0).min(0.5);
         }
+        p.exposure = p.exposure.clamp(-2.0, 3.0);
     }
-    let heart = heart(s, &l, im.w, im.h);
-    l.sort_unstable_by(f32::total_cmp);
-    let n = l.len() as f32;
-    let (mean, chroma) = (l.iter().sum::<f32>() / n, chroma / n);
-    let part = |t: f32| l.partition_point(|v| *v < t) as f32 / n;
-    let (dark, bright) = (part(0.12), 1.0 - part(0.93));
-    let night = (1.0 - smooth(l[l.len() / 2], 0.12, 0.22)) * (1.0 - smooth(mean, 0.20, 0.32));
-    // what the photo is about decides, not a bright window or cloud beside it; the renderer itself keeps those from burning out
-    let day = (1.0 - night) * ((0.50 - 0.7 * heart - 0.3 * mean) * 2.4).clamp(0.0, 0.8) * (1.0 - 0.3 * smooth(bright, 0.07, 0.22));
-    let lamp = night * ((0.25 / mean.max(0.02)).log2() * 0.75).clamp(0.0, 1.0);
-    p.shadows = (1.9 * (dark - 0.06)).clamp(0.0, 0.7) * (1.0 - 0.5 * night);
-    // glare and pale skies come down to where they show something; what was paper white in the photo stays white
-    let glare = pair.iter().filter(|p| p[1] > 0.86).count() as f32 / n;
-    let paper = 1.0 - pair.len() as f32 / n;
-    p.highlights = -0.6 * smooth(glare, 0.05, 0.30) * (1.0 - smooth(paper, 0.03, 0.20));
-    // on a white ground the network can take a dark thing for the dark end of an overexposed photo
-    let mut lost = 0.0;
-    if pair.len() > l.len() / 50 {
-        let mid = pair.len() / 2;
-        let [a, b] = [0, 1].map(|i| {
-            pair.select_nth_unstable_by(mid, |x, y| x[i].total_cmp(&y[i]));
-            pair[mid][i]
-        });
-        lost = (2.4 * ((0.90 * a + 0.055) / (b + 0.055)).log2()).clamp(0.0, 1.2) * (1.0 - smooth(a, 0.45, 0.62));
-    }
-    p.exposure = (day + lamp).max(lost) * (1.0 - 0.5 * smooth(s.noise, 0.01, 0.04));
-    // dull colour gets some density back, a photo that is nearly grey on purpose stays so
-    p.saturation = (1.0 - night) * ((0.075 - chroma) * 5.0).clamp(0.0, 0.25) * smooth(chroma, 0.008, 0.03);
     p
 }
 
-/// Mean brightness of the middle of the picture, and of the subject where one is found.
-fn heart(s: &Session, l: &[f32], w: usize, h: usize) -> f32 {
-    let (pw, ph) = (s.proxy.w, s.proxy.h);
-    let known = s.subject.len() == pw * ph && s.subject_trust > 0.5;
-    let (mut mid, mut own) = ([0f32, 1e-6], [0f32, 1e-6]);
-    for y in 0..h {
-        for x in 0..w {
-            let v = l[y * w + x];
-            if x * 5 >= w && x * 5 < w * 4 && y * 5 >= h && y * 5 < h * 4 {
-                mid = [mid[0] + v, mid[1] + 1.0];
-            }
-            if known {
-                let m = s.subject[(y * ph / h) * pw + x * pw / w];
-                own = [own[0] + m * v, own[1] + m];
+fn values(im: &io::Image) -> Vec<f32> {
+    match &im.px {
+        io::Px::U8(v) => v.iter().map(|v| *v as f32 / 255.0).collect(),
+        io::Px::U16(v) => v.iter().map(|v| *v as f32 / 65535.0).collect(),
+    }
+}
+
+/// White balance, as natural logarithms of the gains. Cameras mostly get it right and the reader of the finished state is unsure by a few
+/// units, so the warmth of a candle or a lamp stays as it is and only what goes clearly beyond that is taken back.
+fn balance(v: &[f32], now: &[f32; 8], aim: &[f32; 8]) -> [f32; 3] {
+    let far = |d: f32, free: f32| d.signum() * (d.abs() - free).max(0.0) * 0.85;
+    let (a, b) = (far(aim[5] - now[5], 1.8), far(aim[6] - now[6], 3.2));
+    let mut g = [0f32; 3];
+    if a == 0.0 && b == 0.0 {
+        return g;
+    }
+    for _ in 0..8 {
+        let k = g.map(|g| (g / 2.4).exp());
+        let w: Vec<f32> = v.iter().enumerate().map(|(i, v)| ((v + 0.055) * k[i % 3] - 0.055).clamp(0.0, 1.0)).collect();
+        let m = engine::measure(&w);
+        g[2] -= 0.8 * (now[6] + b - m[6]) / 47.0;
+        g[0] += 0.8 * (now[5] + a - m[5]) / 26.0;
+        let light = 0.2126 * g[0] + 0.7152 * g[1] + 0.0722 * g[2];
+        g = g.map(|g| (g - light).clamp(-0.8, 0.8));
+    }
+    g
+}
+
+/// Stops between two encoded brightnesses.
+fn stops(a: f32, b: f32) -> f32 {
+    2.4 * ((a.max(0.0) + 0.055) / (b.max(0.0) + 0.055)).log2()
+}
+
+/// One correction towards the aim. What each slider does to each tone is known, so the four of them are solved for together
+/// (least squares, small settings preferred). `base` are the tones of the photo itself, `now` those of the print.
+/// A finished photo, printed with the depth of a good print: the dark tones deeper and the light ones clearer, pivoting on the
+/// middle so that the photo stays as bright as it was meant. Flat photos get more of it than harsh ones.
+fn enrich(mut aim: [f32; 8]) -> [f32; 8] {
+    let k = 1.0 + 0.32 - 0.18 * filters::smooth(aim[4] - aim[0], 0.55, 0.92);
+    let mid = aim[2].clamp(0.05, 0.95);
+    for v in &mut aim[..5] {
+        *v = if *v < mid { mid * (*v / mid).max(0.0).powf(k) } else { 1.0 - (1.0 - mid) * ((1.0 - *v).max(0.0) / (1.0 - mid)).powf(k) };
+    }
+    aim[7] *= 1.0 + 0.08 * (1.0 - filters::smooth(aim[7], 20.0, 36.0));
+    aim
+}
+
+fn steer(p: &mut P, base: &[f32; 8], now: &[f32; 8], aim: &[f32; 8]) {
+    use filters::smooth;
+    const WEIGHT: [f32; 5] = [0.35, 0.7, 1.4, 1.2, 1.4];
+    const SMALL: [f32; 4] = [0.01, 0.25, 0.12, 0.12];
+    let set = [p.exposure, p.contrast, p.highlights, p.shadows];
+    let (mut a, mut b) = ([[0f32; 4]; 4], [0f32; 4]);
+    for i in 0..5 {
+        let (t, l) = (base[i], filters::s2l(now[i]).max(1e-4).cbrt());
+        let act = [
+            1.0,
+            0.7 * 2.6 * (l - 0.55) * (1.0 - l) * 3.0 / std::f32::consts::LN_2,
+            0.9 * smooth(t, 0.45, 0.92),
+            1.1 * (1.0 - smooth(t, 0.12, 0.62)) * smooth(t, 0.0, 0.06).max(0.35),
+        ];
+        let off = stops(aim[i], now[i]).clamp(-3.0, 3.0);
+        for j in 0..4 {
+            b[j] += WEIGHT[i] * act[j] * off;
+            for k in 0..4 {
+                a[j][k] += WEIGHT[i] * act[j] * act[k];
             }
         }
     }
-    let mid = mid[0] / mid[1];
-    // a subject too small to see says nothing about the whole
-    if known && own[1] > 0.03 * (w * h) as f32 { 0.5 * mid + 0.5 * own[0] / own[1] } else { mid }
+    for j in 0..4 {
+        a[j][j] += SMALL[j];
+        b[j] -= SMALL[j] * set[j];
+    }
+    // elimination; the added diagonal keeps it well behaved
+    for j in 0..4 {
+        for k in j + 1..4 {
+            let q = a[k][j] / a[j][j];
+            for m in j..4 {
+                a[k][m] -= q * a[j][m];
+            }
+            b[k] -= q * b[j];
+        }
+    }
+    let mut d = [0f32; 4];
+    for j in (0..4).rev() {
+        d[j] = (b[j] - (j + 1..4).map(|k| a[j][k] * d[k]).sum::<f32>()) / a[j][j];
+    }
+    p.exposure += d[0].clamp(-2.0, 2.0);
+    p.contrast = (p.contrast + d[1]).clamp(-0.5, 0.6);
+    p.highlights = (p.highlights + d[2]).clamp(-0.95, 0.4);
+    p.shadows = (p.shadows + d[3]).clamp(-0.5, 0.8);
+    p.saturation = (p.saturation + 0.7 * (aim[7] / now[7].max(1.0)).ln().clamp(-0.5, 0.5)).clamp(-0.4, 0.5);
+}
+
+
+const PROOF: usize = 160;
+
+fn luma(c: &[f32]) -> f32 {
+    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
 }
 
 fn first(s: &Session) -> P {
     use filters::smooth;
     let noisy = smooth(s.noise, 0.006, 0.03);
     let tilt = s.angle.abs();
-    // a small slip is put right, a strong slant is taken as meant
-    let level = s.angle_trust > 0.55 && tilt > 0.8 && tilt < 7.0;
+    // a small slip is put right; a strong slant is taken as meant unless everything in the picture leans the same way
+    let level = tilt > 0.8 && (s.angle_trust > 0.55 && tilt < 7.0 || s.angle_trust > 0.9 && tilt < 12.0);
     // leaning buildings are set upright; a camera pointed far up or down was meant that way
     let (tip, roll, sure) = s.up;
     // and only where the level agrees, or a row of birds passes for a street of houses
     let tall = sure > 0.5 && (1.2..=14.0).contains(&tip.abs()) && s.angle_trust > 0.5 && (roll - s.angle).abs() < 1.5;
     P {
-        clarity: 0.55 * (1.0 - 0.6 * noisy),
+        clarity: 0.75 * (1.0 - 0.6 * noisy),
         sharpen: 0.70 * (1.0 - 0.5 * noisy),
         denoise: 1.0,
         subject: 0.90,
-        vignette: 0.18,
+        vignette: 0.26,
+        glow: if s.veil.is_some() { -0.95 } else { 0.0 },
         look: 0.0,
         look_amount: 1.0,
         angle: if tall { roll } else if level { s.angle } else { 0.0 },
@@ -250,6 +308,8 @@ pub unsafe extern "C" fn g_model(kind: u32, p: *const u8, n: usize, w: usize, h:
             4 => s.models.frame = nn::Model::parse(b),
             5 => s.models.level = engine::Level::parse(b),
             6 => s.models.turn = nn::Model::parse(b),
+            7 => s.models.aim = nn::Model::parse(b),
+            8 => s.models.glare = nn::Model::parse(b),
             3 => {
                 if let Some(m) = nn::Model::parse(b) {
                     s.models.depth.push((w, h, m));
@@ -414,16 +474,19 @@ pub extern "C" fn g_out_w() -> usize {
 }
 /// Suggested crop for the photo as turned by the settings. `ratio` is width / height, 0 keeps the photo's shape.
 /// Returns x0 y0 x1 y1, how much better it is judged than the widest frame and a mark that compares frames of any
-/// shape, or null without the judge.
+/// shape, or null without the judge. Below 0 the shape is open as well: the crop to use by itself, its gain and its shape
+/// (0 for the photo's own), or null where the photo is best left alone.
 /// # Safety
 /// See `view`; `p` holds `n` f32 values.
 #[no_mangle]
 pub unsafe extern "C" fn g_compose(p: *const f32, n: usize, ratio: f32) -> *const f32 {
     let v: Vec<f32> = view(p as *const u8, n * 4).chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+    let open = ratio < 0.0;
     let ratio = if ratio.is_finite() && ratio > 0.0 { ratio.clamp(0.2, 5.0) } else { 0.0 };
     with(|s| {
         let State { models, session, .. } = s;
-        let Some((c, gain, mark)) = session.as_ref().and_then(|q| frame::compose(q, models, &P::read(&v), ratio)) else { return std::ptr::null() };
+        let find = |q: &Session| if open { frame::framing(q, models, &P::read(&v)) } else { frame::compose(q, models, &P::read(&v), ratio) };
+        let Some((c, gain, mark)) = session.as_ref().and_then(find) else { return std::ptr::null() };
         s.frame = [c[0], c[1], c[2], c[3], gain, mark];
         s.frame.as_ptr()
     })

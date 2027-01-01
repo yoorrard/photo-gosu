@@ -24,7 +24,7 @@ const NS = 'http://www.w3.org/2000/svg';
 /* ---------- engine ---------- */
 
 const PACK = 'bin'; // 'txt' where a host serves text only: the same bytes in base64
-const FILES = { wasm: 'gosu.wasm', tone: `tone.${PACK}`, basis: `basis.${PACK}`, subject: `subject.${PACK}`, frame: `frame.${PACK}`, level: `level.${PACK}`, turn: `turn.${PACK}` };
+const FILES = { wasm: 'gosu.wasm', tone: `tone.${PACK}`, basis: `basis.${PACK}`, subject: `subject.${PACK}`, frame: `frame.${PACK}`, level: `level.${PACK}`, turn: `turn.${PACK}`, aim: `aim.${PACK}`, glare: `glare.${PACK}` };
 let worker, seq = 0, ready = null;
 const wait = new Map();
 const call = (op, arg, move = []) => new Promise((ok, no) => {
@@ -40,9 +40,18 @@ function unpack(text) {
   }
   return out.buffer;
 }
+const nap = (ms) => new Promise((ok) => setTimeout(ok, ms));
+/** a file of the app; a line that drops for a moment is given two more chances */
+async function own(path) {
+  for (let n = 0; ; n++) {
+    const r = await fetch(here(path)).catch(() => null);
+    if (r?.ok) return r;
+    if (n === 2) throw new Error('network');
+    await nap(400 * 3 ** n);
+  }
+}
 async function get(name, step) {
-  const r = await fetch(here(`core/${name}`)).catch(() => null);
-  if (!r?.ok) throw new Error('network');
+  const r = await own(`core/${name}`);
   const plain = name.endsWith('txt') ? unpack : (b) => b;
   if (!step) return plain(await r.arrayBuffer());
   const parts = [];
@@ -55,22 +64,44 @@ async function get(name, step) {
 }
 // (module (func (result v128) i32.const 0 i8x16.splat))
 const SIMD = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 8, 1, 6, 0, 65, 0, 253, 15, 11);
+/** The worker says hello once its code runs. Safari now and then fails to load it while offline, and without a word: ask again then. */
+async function hire(mine) {
+  for (let n = 0; ; n++) {
+    const w = (worker = new Worker(here('worker.js'), { type: 'module' }));
+    const up = await new Promise((ok) => {
+      w.onmessage = () => ok(true);
+      w.onerror = () => ok(false);
+      setTimeout(ok, 4000 * (n + 1), false);
+    });
+    if (mine !== round) return w.terminate(), Promise.reject(new Error('empty'));
+    if (up) return w;
+    w.terminate();
+    if (n === 3) throw new Error('network');
+    await nap(300 * (n + 1));
+  }
+}
+let round = 0; // goes up when the photos are left, so that a start still under way ends there
 async function boot() {
   if (!globalThis.WebAssembly?.validate(SIMD) || !globalThis.OffscreenCanvas) throw new Error('old');
-  worker = new Worker(here('worker.js'), { type: 'module' });
-  worker.onmessage = ({ data: { id, r, error } }) => {
-    const w = wait.get(id);
+  const k = Object.keys(FILES), mine = round, [w, ...b] = await Promise.all([hire(mine), ...k.map((n) => get(FILES[n]))]);
+  if (mine !== round) return w.terminate(), Promise.reject(new Error('empty'));
+  w.onmessage = ({ data: { id, r, error } }) => {
+    const q = wait.get(id);
     wait.delete(id);
-    error ? w.no(new Error(error)) : w.ok(r);
+    error ? q?.no(new Error(error)) : q?.ok(r);
   };
-  worker.onerror = () => {
-    for (const w of wait.values()) w.no(new Error('unknown'));
+  w.onerror = () => {
+    for (const q of wait.values()) q.no(new Error('unknown'));
     wait.clear();
   };
-  const k = Object.keys(FILES), b = await Promise.all(k.map((n) => get(FILES[n])));
+  worker = w;
   await call('init', Object.fromEntries(k.map((n, i) => [n, b[i]])), b);
 }
-const engine = () => (ready ??= boot().catch((e) => ((ready = null), Promise.reject(e))));
+const engine = () => {
+  const p = (ready ??= boot());
+  p.catch(() => ready === p && (ready = null));
+  return p;
+};
 
 // one job at a time, in order
 let tail = Promise.resolve();
@@ -92,7 +123,7 @@ const PLACE = ['angle', 'upright', 'focusX', 'focusY', 'turn', 'shape', ...Objec
 const step = (key, lo, hi, reach, less, more) => ({ key, lo, hi, reach, less, more });
 const TABS = [
   ['필터', [['필터', 'looks'], ['강도', step('mix', 0, 1.5, 1, '원본', '강하게')], ['내 필터', 'mine']], 'M9 9m-5.5 0a5.5 5.5 0 1 0 11 0a5.5 5.5 0 1 0-11 0M15 15m-5.5 0a5.5 5.5 0 1 0 11 0a5.5 5.5 0 1 0-11 0'],
-  ['밝기', [['밝기', step('exposure', -2.5, 2.5, 1.1, '어둡게', '밝게')], ['대비', step('contrast', -1, 1, 0.6, '약하게', '강하게')], ['그림자', step('shadows', -1, 1, 0.8, '어둡게', '밝게')], ['하이라이트', step('highlights', -1, 1, 0.8, '어둡게', '밝게')], ['빛 번짐', step('glow', 0, 1, 0, '없음', '강하게')], ['반사 줄이기', step('sheen', 0, 1, 0, '없음', '강하게')]], 'M12 12m-3.8 0a3.8 3.8 0 1 0 7.6 0a3.8 3.8 0 1 0-7.6 0M12 2.8v2M12 19.2v2M2.8 12h2M19.2 12h2M5.5 5.5l1.4 1.4M17.1 17.1l1.4 1.4M18.5 5.5l-1.4 1.4M6.9 17.1l-1.4 1.4'],
+  ['밝기', [['밝기', step('exposure', -2.5, 2.5, 1.1, '어둡게', '밝게')], ['대비', step('contrast', -1, 1, 0.6, '약하게', '강하게')], ['그림자', step('shadows', -1, 1, 0.8, '어둡게', '밝게')], ['하이라이트', step('highlights', -1, 1, 0.8, '어둡게', '밝게')], ['빛 번짐', step('glow', -1, 1, 2, '줄이기', '더하기')], ['반사 줄이기', step('sheen', 0, 1, 0, '없음', '강하게')]], 'M12 12m-3.8 0a3.8 3.8 0 1 0 7.6 0a3.8 3.8 0 1 0-7.6 0M12 2.8v2M12 19.2v2M2.8 12h2M19.2 12h2M5.5 5.5l1.4 1.4M17.1 17.1l1.4 1.4M18.5 5.5l-1.4 1.4M6.9 17.1l-1.4 1.4'],
   ['색상', [['채도', step('saturation', -1, 1, 0.6, '연하게', '진하게')], ['색온도', step('warmth', -1, 1, 0.5, '차갑게', '따뜻하게')], ['색조', step('tint', -1, 1, 0.5, '초록', '분홍')]], 'M12 3.2c3.6 4.2 6.2 7.3 6.2 10.600a6.2 6.2 0 0 1-12.4 0C5.8 10.5 8.4 7.4 12 3.200z'],
   ['선명도', [['선명도', step('sharpen', 0, 1.8, 2, '부드럽게', '선명하게')], ['질감', step('clarity', 0, 1.4, 2, '약하게', '강하게')], ['노이즈 제거', step('denoise', 0, 1.5, 2, '약하게', '강하게')], ['필름 입자', step('grain', 0, 1, 0, '없음', '강하게')]], 'M12 4 21 19.500H3zM12 4v15.5'],
   ['배경', [['배경 흐림', step('blur', 0, 1, 0, '없음', '강하게')], ['피사체 밝기', step('subject', 0, 1.5, 2, '약하게', '밝게')], ['비네팅', step('vignette', -1, 1, 0.6, '밝게', '어둡게')]], 'M12 9.500m-3.5 0a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0-7 0M5 20c.6-3.8 3.3-5.8 7-5.800s6.4 2 7 5.8'],
@@ -206,6 +237,7 @@ $('home').onclick = () => {
 };
 function leave() {
   // ending the worker releases every byte of the photos it held
+  round++;
   worker?.terminate();
   for (const w of wait.values()) w.no(new Error('empty'));
   wait.clear();
@@ -1042,12 +1074,12 @@ $('share').onclick = () => navigator.share({ files: result.files }).then(() => (
 $('pick').onclick = () => $('file').click();
 $('more').onclick = () => $('file').click();
 $('terms').onclick = async () => {
-  $('law').firstChild.textContent = await (await fetch(here('licenses.txt'))).text();
+  $('law').firstChild.textContent = await own('licenses.txt').then((r) => r.text(), why);
   $('law').showModal();
 };
 $('law').lastChild.onclick = () => $('law').close();
 $('file').onchange = () => (add($('file').files), ($('file').value = ''));
-$('try').onclick = async () => add([new File([await (await fetch(here('demo/try.jpg'))).blob()], 'try.jpg', { type: 'image/jpeg' })]);
+$('try').onclick = () => own('demo/try.jpg').then((r) => r.blob()).then((b) => add([new File([b], 'try.jpg', { type: 'image/jpeg' })]), (e) => ($('hello').querySelector('.small').textContent = why(e)));
 addEventListener('paste', (e) => e.clipboardData.files.length && add(e.clipboardData.files));
 let over = 0;
 addEventListener('dragenter', () => ($('drop').hidden = !++over));

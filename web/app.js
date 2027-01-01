@@ -9,7 +9,7 @@ const stage = $('stage'), frame = $('frame'), after = $('after'), before = $('be
 /* ---------- engine ---------- */
 
 const EMBED = globalThis.GOSU_FILES; // set only in the single-file version
-const NAMES = { wasm: 'gosu.wasm', tone: 'tone.gsu', basis: 'basis.bin', subject: 'subject.gsu', frame: 'frame.gsu', level: 'level.gsu', turn: 'turn.gsu' };
+const NAMES = { wasm: 'gosu.wasm', tone: 'tone.gsu', basis: 'basis.bin', subject: 'subject.gsu', frame: 'frame.gsu', level: 'level.gsu', turn: 'turn.gsu', aim: 'aim.gsu', glare: 'glare.gsu' };
 let worker, seq = 0;
 const wait = new Map();
 
@@ -78,7 +78,7 @@ let cur = null, loaded = null, tab = 'look', ratio = null, compare = false, zoom
 
 const TOOLS = {
   look: [['strength', 0, 1.5], ['lookAmount', 0, 1.5]],
-  light: [['exposure', -2, 2], ['contrast', -1, 1], ['highlights', -1, 1], ['shadows', -1, 1], ['glow', 0, 1], ['sheen', 0, 1]],
+  light: [['exposure', -2, 2], ['contrast', -1, 1], ['highlights', -1, 1], ['shadows', -1, 1], ['glow', -1, 1], ['sheen', 0, 1]],
   hue: [['warmth', -1, 1], ['tint', -1, 1], ['saturation', -1, 1]],
   detail: [['clarity', -1, 1.5], ['sharpen', 0, 2], ['denoise', 0, 1.5], ['grain', 0, 1]],
   lens: [['blur', 0, 1], ['subject', 0, 1.5], ['vignette', -1, 1]],

@@ -26,8 +26,8 @@ tests/      시험
 import { Gosu } from './core/engine.js';
 
 const bytes = async (name) => new Uint8Array(await (await fetch(`./core/${name}`)).arrayBuffer());
-const [wasm, tone, basis, subject, frame, level, turn] = await Promise.all(['gosu.wasm', 'tone.gsu', 'basis.bin', 'subject.gsu', 'frame.gsu', 'level.gsu', 'turn.gsu'].map(bytes));
-const gosu = await Gosu.create({ wasm, tone, basis, subject, frame, level, turn });
+const [wasm, tone, basis, subject, frame, level, turn, aim, glare] = await Promise.all(['gosu.wasm', 'tone.gsu', 'basis.bin', 'subject.gsu', 'frame.gsu', 'level.gsu', 'turn.gsu', 'aim.gsu', 'glare.gsu'].map(bytes));
+const gosu = await Gosu.create({ wasm, tone, basis, subject, frame, level, turn, aim, glare });
 
 gosu.open(new Uint8Array(await file.arrayBuffer()));
 const preview = gosu.render(gosu.auto, { edge: 1200, format: 'rgba' }); // { data, width, height }
@@ -68,7 +68,7 @@ Python은 저장소를 받은 뒤 `pip install wasmtime`만 하면 됩니다. �
 **GitHub Pages**
 
 1. 저장소의 Settings → Pages에서 Source를 **GitHub Actions**로 고릅니다.
-2. Actions → **Publish app** → **Run workflow**를 누릅니다. 1~2분 뒤 `https://<계정>.github.io/<저장소>/`에서 앱이 열립니다. 앱을 고친 뒤에도 이 단추를 다시 누르면 됩니다.
+2. `main`에 올리면 시험(Tests)이 모두 통과한 뒤 자동으로 배포됩니다. 시험이 실패하면 기존 앱이 그대로 남습니다. 바로 배포하려면 Actions → **Publish app** → **Run workflow**를 누르세요. 주소는 `https://<계정>.github.io/<저장소>/`입니다.
 
 **Cloudflare Pages, Netlify**는 저장소를 연결하고 빌드 명령을 `node tools/site.mjs`, 게시할 폴더를 `site`로 정하면 됩니다. 보안 헤더는 이 명령이 `site/_headers`에 함께 만듭니다. `web` 폴더의 가벼운 웹앱은 빌드 없이 그대로 올릴 수 있고, Vercel은 `vercel.json`에 따라 이 웹앱을 올립니다. 이용자가 많아질 것 같으면 정적 파일 전송량에 요금이 없는 Cloudflare를 권합니다.
 
@@ -108,9 +108,10 @@ npm run test:app
 2. `train.py` 잘 찍은 사진을 `degrade.py`로 망가뜨린 뒤 되돌리는 법을 배웁니다. 현상 과정 전체가 미분 가능해서 신경망은 설정값만 배웁니다.
 3. `factors.py` 노출, 피부, 흰색, 채도 과잉처럼 [사진의 요소](aesthetics.md) 가운데 잴 수 있는 것을 하나씩 채점합니다. 여기서 드러난 약점을 `train.py --factors 1`로 다시 학습합니다. 새 모델은 이 표에서 뒤로 밀리는 요소가 없을 때만 바꿉니다.
 4. `export.py` 결과를 `tone.gsu`, `basis.bin`으로 바꿉니다.
-5. `collect.py`, `compose.py`, `export_compose.py` 공개 사진 수백만 장에서 완성도 높은 사진을 골라 구도 추천 모델(`frame.gsu`)을 학습합니다. 사진가가 정한 틀은 좋은 예, 같은 사진을 아무렇게나 자르거나 기울인 것은 나쁜 예입니다.
-
+5. `collect.py`, `compose.py`, `export_compose.py` 공개 사진 수백만 장에서 완성도 높은 사진을 골라 구도 추천 모델(`frame.gsu`)을 학습합니다. 사진가가 정한 틀은 좋은 예, 같은 사진을 아무렇게나 자르거나 기울인 것은 나쁜 예입니다. 대충 찍은 사진에서도 좋은 틀을 찾도록, `teach.py`가 평범한 공개 사진을 여러 틀로 잘라 공개 미감 모델로 점수를 매기고 `compose.py --taste`가 그 순서를 함께 배웁니다.
 6. `level.py`, `export_level.py` 평범한 공개 사진 17,010장에서 선의 방향을 부분별로 세고, 그 통계로 사진이 몇 도 기울었는지 읽는 수평 모델(`level.gsu`)을 학습합니다. 완성된 사진 300장을 1.5~6도 돌려 시험하면 52장이 나아지고 3장이 나빠지며, 기준이 될 선이 없는 나머지는 그대로 둡니다. 돌리지 않은 300장 가운데 30장은 1도 안팎으로 바로잡습니다.
 7. `turn.py`, `export_turn.py` 옆으로 누운 사진을 알아보는 모델(`turn.gsu`)을 공개 사진 32,396장으로 학습합니다. 확신이 설 때만 세웁니다. 바로 선 사진과 누운 사진을 합친 528장에서 잘못 돌린 것은 없었고, 누운 68장 중 24장을 세웠습니다.
+8. `aim.py`, `export_aim.py` 사진을 보고 완성된 상태의 밝기 분포와 색을 읽는 모델(`aim.gsu`)을 공개 사진 32,896장으로 학습합니다. 잘 찍은 사진을 어둡게, 밝게, 뿌옇게, 누렇게 망가뜨리고 원래 수치를 맞히게 합니다. 엔진은 작은 인화를 네 번 뽑아 이 수치에 맞을 때까지 노출, 대비, 밝은 곳, 그늘을 고칩니다.
+9. `glare.py`, `export_glare.py` 등불, 간판, 촛불의 빛이 렌즈 안에서 번진 만큼을 찾는 모델(`glare.gsu`)을 학습합니다. 렌즈가 번지는 원리로 번짐을 만들어 얹고, 얹은 만큼만 찾아내게 합니다. 눈, 하늘, 흰 벽처럼 번지지 않은 밝은 곳을 함께 보여 주어 깎지 않는 법도 배웁니다.
 
 사용 조건이 자유로운 사진만 쓰면 결과 모델도 자유롭게 배포할 수 있습니다.

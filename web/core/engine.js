@@ -34,7 +34,7 @@ export class Gosu {
     this.auto = null;
   }
 
-  static async create({ wasm, tone, basis, subject, frame, level, turn }) {
+  static async create({ wasm, tone, basis, subject, frame, level, turn, aim, glare }) {
     const module = wasm instanceof WebAssembly.Module ? wasm : await WebAssembly.compile(wasm);
     const g = new Gosu(module);
     if (tone) g.load(0, tone);
@@ -43,6 +43,8 @@ export class Gosu {
     if (frame) g.load(4, frame);
     if (level) g.load(5, level);
     if (turn) g.load(6, turn);
+    if (aim) g.load(7, aim);
+    if (glare) g.load(8, glare);
     return g;
   }
 
@@ -114,18 +116,13 @@ export class Gosu {
     return { cropX0, cropY0, cropX1, cropY1, gain, mark };
   }
 
-  /** The frame to use by itself: the photo's own shape where that gains enough, another shape only where it is clearly better still.
-   *  @returns {{cropX0:number,cropY0:number,cropX1:number,cropY1:number,gain:number,mark:number,ratio:number}|null} */
+  /** The frame to use by itself: bold where the photo was taken in passing, null where it is best left alone.
+   *  @returns {{cropX0:number,cropY0:number,cropX1:number,cropY1:number,gain:number,ratio:number}|null} */
   framing(params = {}) {
-    const wide = this.facts?.width >= this.facts?.height, own = this.compose(params, 0);
-    if (!own) return null;
-    const whole = own.mark - own.gain;
-    let best = own.gain >= 1.5 ? { ...own, ratio: 0 } : null;
-    for (const ratio of wide ? [0.8, 1, 1.5, 16 / 9] : [0.8, 1, 2 / 3, 9 / 16]) {
-      const f = this.compose(params, ratio);
-      if (f && f.mark - whole >= 1.5 && f.mark >= (best?.ratio ? best.mark : own.mark + 0.8)) best = { ...f, gain: f.mark - whole, ratio };
-    }
-    return best;
+    const f = this.compose(params, -1);
+    if (!f) return null;
+    const { mark: ratio, ...crop } = f;
+    return { ...crop, ratio: Math.round(ratio * 1e4) / 1e4 };
   }
 
   /** Up to `n` clearly different frames for the photo, best first. */

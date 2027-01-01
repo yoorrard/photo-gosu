@@ -110,6 +110,17 @@ for (const [width, height] of [[390, 800], [844, 390], [1440, 900]]) visit(`fron
 visit('front page with less motion', { reducedMotion: 'reduce' }, async (p) => {
   await p.waitForFunction(() => document.querySelector('.still img')?.naturalWidth > 0);
 });
+visit('privacy policy and terms', {}, async (p) => {
+  for (const [name, title] of [['개인정보처리방침', /개인정보처리방침/], ['이용약관', /이용약관/]]) {
+    await p.click(`#legal a:has-text("${name}")`);
+    await p.waitForFunction((t) => document.querySelector('h1')?.textContent.trim() === t, name);
+    assert.match(await p.title(), title);
+    assert.match(await p.getAttribute('meta[http-equiv="Content-Security-Policy"]', 'content'), /default-src 'none'/);
+    assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${name} fits the screen`);
+    await p.click('header a');
+    await p.waitForSelector('#legal a');
+  }
+});
 visit('edit and save', {}, async (p) => {
   await p.click('#try');
   await ready(p);

@@ -2,7 +2,8 @@
 
 The photographer's own frame is the good example; careless crops, off-centre cuts and tilts of
 the same photo are the bad ones (the idea of the view finding network, Chen et al. 2017).
-Nobody labels anything, and no cropping dataset is used.
+Nobody labels anything, and no cropping dataset is used. With --taste it also learns which part of an
+ordinary photo is worth looking at, from the scores teach.py collects.
 
     python compose.py best.npy OUT --more pro.npy --pretrained mobilenetv3_small.safetensors
 """
@@ -112,6 +113,7 @@ if __name__ == "__main__":
     ap.add_argument("out")
     ap.add_argument("--more", help="a second set of finished photos")
     ap.add_argument("--init", help="continue from these weights")
+    ap.add_argument("--taste", nargs=2, help="folder of ordinary photos and the scores of their frames (teach.py)")
     ap.add_argument("--pretrained")
     ap.add_argument("--minutes", type=float, default=30)
     ap.add_argument("--batch", type=int, default=40)
@@ -124,6 +126,38 @@ if __name__ == "__main__":
     rng = np.random.default_rng(2)
     sets = [np.load(p, mmap_mode="r") for p in (z.data, z.more) if p]
     pairs = [(a, i) for a in sets for i in range(len(a)) if a[i, ::16, ::16].any()]
+    told = []
+    if z.taste:
+        import json
+
+        from PIL import Image
+
+        norm = lambda v: (v - v.mean()) / (v.std() + 1e-6)
+        for k, b, t, j in json.load(open(z.taste[1])):
+            im = torch.from_numpy(np.asarray(Image.open(f"{z.taste[0]}/{k}").convert("RGB")).copy()).permute(2, 0, 1)
+            t, j = (torch.tensor(v) for v in (t, j))
+            told.append((im, b, norm(norm(t) + norm(j))))
+        rng.shuffle(told)
+
+    def asked(ids, rng):
+        x, t = [], []
+        for i in ids:
+            im, b, v = told[i]
+            n = rng.permutation(len(b))[:5]
+            soft = int(rng.integers(76, SIZE + 1))
+            x += [cut(im.float() / 255, b[k], 0, SIZE, soft) for k in n]
+            t.append(v[torch.from_numpy(n)])
+        return torch.cat(x), torch.stack(t)
+
+    def agree(net):
+        """Rank correlation with the scores on photos kept aside."""
+        r = []
+        for im, b, v in told[:128]:
+            q = net(torch.cat([cut(im.float() / 255, k, 0, SIZE, SIZE) for k in b]))
+            a, c = q.argsort().argsort().float(), v.argsort().argsort().float()
+            r.append(torch.corrcoef(torch.stack([a, c]))[0, 1].item())
+        return float(np.mean(r))
+
     hold = 256
     get = lambda i: torch.from_numpy(np.array(pairs[i][0][pairs[i][1]])).permute(2, 0, 1).float() / 255
     fix = np.random.default_rng(9)
@@ -146,9 +180,18 @@ if __name__ == "__main__":
         k = torch.rand(z.batch, 1, 3, 1, 1) * 0.3 + 0.85
         x = ((x * k) ** (torch.rand(z.batch, 1, 1, 1, 1) * 0.6 + 0.7)).clamp(0, 1)
         x = (x + torch.randn_like(x) * 0.012).flatten(0, 1)
-        q = net(x).view(z.batch, 5)
+        few = z.batch // 2 if told else 0
+        if few:
+            v, t = asked(rng.integers(128, len(told), few), rng)
+            v = v.flip(3) if rng.random() < 0.5 else v
+            x = torch.cat([x, (v + torch.randn_like(v) * 0.012)])
+        q = net(x).view(-1, 5)
+        q, said = q[: z.batch], q[z.batch :]
         good = q[:, :2]
         loss = F.softplus(1.0 - (good[:, :, None] - q[:, None, 2:]) * 1.5).mean() + 0.3 * F.softplus((q[:, 1] - q[:, 0]) - 0.2).mean() + 0.002 * (q**2).mean()
+        if few:
+            d, w = said[:, :, None] - said[:, None], t[:, :, None] - t[:, None]
+            loss = loss + 1.5 * (F.softplus(-d * w.sign() * 1.5) * w.abs().clamp(max=2)).mean()
         opt.zero_grad()
         loss.backward()
         nn.utils.clip_grad_norm_(net.parameters(), 2)
@@ -169,6 +212,9 @@ if __name__ == "__main__":
             print(f"{step} {(time.time() - t0) / 60:.1f} min loss {np.mean(run[-400:]):.3f} held out: slight {acc[0]:.2f} side cut {acc[1]:.2f} deep cut {acc[2]:.2f} tilt {acc[3]:.2f}", flush=True)
             if z.fcdb:
                 print("  overlap with hand-drawn frames %.3f, whole photo %.3f" % fcdb(net, z.fcdb), flush=True)
+            if told:
+                with torch.no_grad():
+                    print(f"  agrees with the scores {agree(net):.3f}", flush=True)
             torch.save(ema, f"{z.out}/compose.pt")
             net.load_state_dict(keep)
             net.train()

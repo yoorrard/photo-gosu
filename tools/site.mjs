@@ -16,7 +16,7 @@ const files = new Map(walk(APP).map((f) => [f, join(APP, f)]));
 const depth = `depth-${short(readFileSync(join(CORE, 'depth.gsu'))).slice(0, 8)}.bin`;
 if (!readFileSync(join(APP, 'app.js'), 'utf8').includes(depth.slice(0, -3))) throw new Error(`app/app.js should ask for ${depth}`);
 for (const f of ['engine.js', 'gosu.wasm', 'basis.bin']) files.set(`core/${f}`, join(CORE, f));
-for (const f of ['tone', 'subject', 'frame', 'level', 'turn']) files.set(`core/${f}.bin`, join(CORE, `${f}.gsu`));
+for (const f of ['tone', 'subject', 'frame', 'level', 'turn', 'aim', 'glare']) files.set(`core/${f}.bin`, join(CORE, `${f}.gsu`));
 files.set(`core/${depth}`, join(CORE, 'depth.gsu'));
 
 const version = createHash('sha256');
@@ -25,9 +25,10 @@ const V = version.digest('hex').slice(0, 10), DIR = `v/${V}/`;
 
 // hosts such as GitHub Pages cannot send headers, so the page carries its own rules; _headers is for those that can
 const CSP = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'";
-const HEAD = `</title>
+const RULES = `</title>
 <meta http-equiv="Content-Security-Policy" content="${CSP}">
-<meta name="referrer" content="no-referrer">
+<meta name="referrer" content="no-referrer">`;
+const HEAD = `${RULES}
 <meta name="description" content="사진만 고르면 밝기, 색, 수평을 자동으로 보정합니다. 사진은 기기 안에서만 처리됩니다.">
 <meta property="og:title" content="포토 고수">
 <meta property="og:description" content="사진만 고르면 보정 끝">
@@ -39,6 +40,7 @@ const swap = (s, a, b) => {
 const TOP = {
   'index.html': (s) => swap(swap(swap(s, 'href="app.css"', `href="${DIR}app.css"`), 'src="app.js"', `src="${DIR}app.js"`), '</title>', HEAD),
   'sw.js': (s) => swap(swap(s, "const VERSION = 'dev';", `const VERSION = '${V}';`), "const DIR = '';", `const DIR = '${DIR}';`),
+  'privacy.html': (s) => swap(s, '</title>', RULES), 'terms.html': (s) => swap(s, '</title>', RULES), 'page.css': null,
   'manifest.webmanifest': null, 'icon.svg': null, 'icon-192.png': null, 'icon-512.png': null, 'icon-mask.png': null, 'og.jpg': null,
 };
 rmSync(OUT, { recursive: true, force: true });

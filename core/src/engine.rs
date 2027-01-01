@@ -27,6 +27,8 @@ pub struct Models {
     pub frame: Option<Model>, // judge of framing
     pub level: Option<Level>,
     pub turn: Option<Model>, // reads how far the camera was turned
+    pub aim: Option<Model>,  // reads how the finished photo should measure
+    pub glare: Option<Model>, // finds the light that lamps spread through the lens
 }
 
 /// Three planes of encoded values.
@@ -56,6 +58,8 @@ pub struct Session {
     pub subject: Vec<f32>, // same size as proxy, empty when absent
     pub subject_trust: f32,
     pub depth: Vec<f32>, // same size as proxy, 0 far .. 1 near
+    pub aim: Option<[f32; 8]>, // what the finished photo should measure, see `measure`
+    pub veil: Option<(usize, usize, [Vec<f32>; 3])>, // light that lamps and flames spread over their surroundings, linear
     pub clipped: f32,
     pub mono: bool,
     pub cut: [Option<Cut>; 3], // thumbnails, quick preview, full preview
@@ -126,26 +130,84 @@ fn stats(p: &Planes) -> Tensor {
     Tensor { shape: vec![1, 30], data }
 }
 
+/// Value below which the given share of the numbers lies.
+pub fn at(v: &[f32], share: f32) -> f32 {
+    let mut v = v.to_vec();
+    let i = ((v.len() - 1) as f32 * share).round() as usize;
+    *v.select_nth_unstable_by(i, f32::total_cmp).1
+}
+
+/// Five tones from dark to bright, mean a and b and mean colourfulness (CIE Lab) of interleaved encoded values.
+pub fn measure(v: &[f32]) -> [f32; 8] {
+    let y: Vec<f32> = v.chunks_exact(3).map(|c| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]).collect();
+    let mut o = [0f32; 8];
+    for (o, q) in o.iter_mut().zip([0.03, 0.15, 0.50, 0.85, 0.97]) {
+        *o = at(&y, q);
+    }
+    for c in v.chunks_exact(3) {
+        let l = [s2l(c[0]), s2l(c[1]), s2l(c[2])];
+        let f = |m: [f32; 3], white: f32| {
+            let t = (m[0] * l[0] + m[1] * l[1] + m[2] * l[2]) / white;
+            if t > 0.008856 { t.cbrt() } else { 7.787 * t + 16.0 / 116.0 }
+        };
+        let (x, y, z) = (f([0.4124, 0.3576, 0.1805], 0.9505), f([0.2126, 0.7152, 0.0722], 1.0), f([0.0193, 0.1192, 0.9505], 1.089));
+        let (a, b) = (500.0 * (x - y), 200.0 * (y - z));
+        o[5] += a;
+        o[6] += b;
+        o[7] += a.hypot(b);
+    }
+    let n = y.len() as f32;
+    (5..8).for_each(|i| o[i] /= n);
+    o
+}
+
+/// What the network expects the finished photo to measure.
+fn aim(net: &Model, p: &Planes) -> Option<[f32; 8]> {
+    const SIZE: usize = 128;
+    const BINS: usize = 24;
+    const SCALE: [f32; 8] = [10.0, 10.0, 10.0, 10.0, 10.0, 0.1, 0.1, 0.06];
+    let c = p.c.each_ref().map(|c| scale(c, p.w, p.h, SIZE, SIZE));
+    let flat: Vec<f32> = (0..SIZE * SIZE).flat_map(|i| [c[0][i], c[1][i], c[2][i]]).collect();
+    let now = measure(&flat);
+    let y: Vec<f32> = flat.chunks_exact(3).map(|c| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]).collect();
+    let mut facts: Vec<f32> = (0..BINS)
+        .map(|i| y.iter().map(|y| ((i + 1) as f32 - y * BINS as f32 + 0.5).clamp(0.0, 1.0)).sum::<f32>() / y.len() as f32)
+        .collect();
+    facts.extend(now.iter().zip(SCALE).map(|(v, s)| v * s * 0.2));
+    let data = c.iter().flatten().map(|v| (v - 0.45) / 0.25).collect();
+    let out = net.run(vec![Tensor { shape: vec![1, 3, SIZE, SIZE], data }, Tensor { shape: vec![1, BINS + 8], data: facts }]);
+    let d = &out.first()?.data;
+    let o: [f32; 8] = std::array::from_fn(|i| now[i] + d.get(i).copied().unwrap_or(0.0) / SCALE[i]);
+    o.iter().all(|v| v.is_finite()).then_some(o)
+}
+
+/// A network that is unsure answers with the average, which is too little for most photos: a fifth more is as close to what
+/// retouchers do, and easier to see.
+const BOLD: f32 = 1.2;
+
 pub fn decide(m: &Models, p: &Planes) -> Decision {
     let mut d = Decision { wb: [0.0; 3], grid: vec![0.0; BINS * GRID * GRID], lut: vec![0.0; 3 * LUT_N * LUT_N * LUT_N] };
     let Some(net) = &m.tone else { return d };
     let s = p.resized(NET, NET);
     let out = net.run(vec![s.tensor([0.45; 3], [0.25; 3]), stats(&s)]);
     let (h, loc) = (&out[0].data, &out[1].data);
-    for i in 0..3 {
-        d.wb[i] = 0.6 * h[i].tanh();
-    }
+    // Only what it says about light is used. Its idea of colour took the warmth out of candle light; `aim` judges that better.
     let cell = LUT_N * LUT_N * LUT_N * 3;
     if m.basis.len() == cell * LUT_K {
         for k in 0..LUT_K {
-            let q = h[3 + k];
+            let q = BOLD * h[3 + k];
             d.lut.iter_mut().zip(&m.basis[k * cell..(k + 1) * cell]).for_each(|(o, v)| *o += q * v);
+        }
+        let n = cell / 3;
+        for i in 0..n {
+            let grey = 0.2126 * d.lut[i] + 0.7152 * d.lut[n + i] + 0.0722 * d.lut[2 * n + i];
+            (0..3).for_each(|k| d.lut[k * n + i] = grey);
         }
     }
     for b in 0..BINS {
         let g = h[3 + LUT_K + b];
         for i in 0..GRID * GRID {
-            d.grid[b * GRID * GRID + i] = 2.6 * ((g + loc[b * GRID * GRID + i]) / 2.6).tanh();
+            d.grid[b * GRID * GRID + i] = BOLD * 2.6 * ((g + loc[b * GRID * GRID + i]) / 2.6).tanh();
         }
     }
     d
@@ -618,6 +680,8 @@ impl Session {
             subject: Vec::new(),
             subject_trust: 0.0,
             depth: Vec::new(),
+            aim: m.aim.as_ref().and_then(|net| aim(net, &proxy)),
+            veil: m.glare.as_ref().and_then(|net| veil(net, &proxy)),
             clipped: hot as f32 / n,
             mono: col / n < 0.006,
             cut: [None, None, None],
@@ -911,8 +975,9 @@ fn sample_view(sw: usize, sh: usize, v: &View, kx: f32, ky: f32, mut load: impl 
 
 /// Work that only depends on geometry, kept between renders so sliders stay responsive.
 pub struct Cut {
-    key: [u32; 7],
+    key: [u32; 8],
     shrink: f32, // photo pixels per pixel here, a crop alone does not change it
+    veil: Option<[Vec<f32>; 3]>,
     img: Image,
     w: usize,
     h: usize,
@@ -942,9 +1007,17 @@ const SLAB: usize = 192;
 const EDGE: usize = 16;
 const KNEE: f32 = 0.86;
 
-fn cut(s: &Session, view: &View, key: [u32; 7]) -> Cut {
+fn cut(s: &Session, view: &View, key: [u32; 8], unveil: f32) -> Cut {
     let img = reframe(&s.src, view);
-    let proxy = if view.plain { s.proxy.clone() } else { reduce(&img, PROXY) };
+    let mut proxy = if view.plain { s.proxy.clone() } else { reduce(&img, PROXY) };
+    let veil = s.veil.as_ref().filter(|_| unveil > 0.0).map(|(w, h, v)| {
+        let v = v.each_ref().map(|v| remap(v, *w, *h, s.src.w, s.src.h, view, proxy.w, proxy.h).iter().map(|v| v * unveil).collect::<Vec<f32>>());
+        for i in 0..proxy.w * proxy.h {
+            let c = clear([0, 1, 2].map(|k| proxy.c[k][i]), [0, 1, 2].map(|k| v[k][i]));
+            (0..3).for_each(|k| proxy.c[k][i] = c[k]);
+        }
+        v
+    });
     let y = proxy.luma();
     let (pw, ph) = (proxy.w, proxy.h);
     let r = |f: f32| (((pw as f32 * f).round() as usize).max(1), ((ph as f32 * f).round() as usize).max(1));
@@ -961,14 +1034,14 @@ fn cut(s: &Session, view: &View, key: [u32; 7]) -> Cut {
         }
     }
     let span = s.src.w.max(s.src.h) as f32 / view.step().0 * pw as f32 / img.w as f32;
-    Cut { key, shrink: view.step().0.max(1.0), rgb: proxy.c, span, w: pw, h: ph, subject: place(&s.subject), depth: place(&s.depth), img, y, a, b, a2, b2, grid, clean: None, lens: None }
+    Cut { key, shrink: view.step().0.max(1.0), rgb: proxy.c, span, w: pw, h: ph, subject: place(&s.subject), depth: place(&s.depth), img, y, a, b, a2, b2, grid, veil, clean: None, lens: None }
 }
 
 pub fn render(s: &mut Session, p: &P, edge: usize, deep: bool) -> Image {
     let view = View::new(s.src.w, s.src.h, p, edge);
     let key = [
         p.angle.to_bits(), p.upright.to_bits(), p.crop[0].to_bits(), p.crop[1].to_bits(), p.crop[2].to_bits(), p.crop[3].to_bits(),
-        (edge as u32) << 1 | !s.depth.is_empty() as u32,
+        (edge as u32) << 1 | !s.depth.is_empty() as u32, p.glow.min(0.0).to_bits(),
     ];
     let slot = match edge {
         1..=400 => 0,
@@ -977,7 +1050,7 @@ pub fn render(s: &mut Session, p: &P, edge: usize, deep: bool) -> Image {
     };
     let mut c = match s.cut[slot].take() {
         Some(c) if c.key == key => c,
-        _ => cut(s, &view, key),
+        _ => cut(s, &view, key, -p.glow.min(0.0)),
     };
     let im = render_cut(s, &mut c, p, deep);
     // keeping a full-size copy would double the memory held after an export
@@ -1015,7 +1088,7 @@ fn render_cut(s: &Session, c: &mut Cut, p: &P, deep: bool) -> Image {
     } else {
         None
     };
-    let g = (p.glow + look.glow * p.look_amount).clamp(0.0, 1.0);
+    let g = (p.glow.max(0.0) + look.glow * p.look_amount).clamp(0.0, 1.0);
     let glow = (g > 0.0).then(|| (0.42 * g, scatter(c)));
     let sheen = (p.sheen > 0.0).then(|| (p.sheen, surface(c)));
     let maps = Maps { cut: c, ev, bg, glow, sheen };
@@ -1029,6 +1102,9 @@ fn render_cut(s: &Session, c: &mut Cut, p: &P, deep: bool) -> Image {
         let (t0, t1) = (y0.saturating_sub(EDGE), (y1 + EDGE).min(h));
         if !ready {
             let mut slab = load(&maps.cut.img, t0, t1);
+            if let Some(v) = &maps.cut.veil {
+                lift_veil(&mut slab, v, maps.cut, w, h, t0);
+            }
             denoise(&mut slab, w, t1 - t0, sigma, p.denoise);
             sharpen(&mut slab, w, t1 - t0, sigma, soft, p.sharpen, shrink);
             if !keep {
@@ -1113,6 +1189,57 @@ fn scatter(c: &Cut) -> [Vec<f32>; 3] {
     })
 }
 
+/// The light that lamps, signs, flames and windows spread over what surrounds them, per channel and linear, in a small map.
+/// The lens added it to the photo, so it can be taken off again. None when nothing glares.
+fn veil(net: &Model, p: &Planes) -> Option<(usize, usize, [Vec<f32>; 3])> {
+    const SIZE: usize = 192;
+    let k = SIZE as f32 / p.w.max(p.h) as f32;
+    let (w, h) = (((p.w as f32 * k).round() as usize).clamp(8, SIZE), ((p.h as f32 * k).round() as usize).clamp(8, SIZE));
+    let small = p.c.each_ref().map(|c| scale(c, p.w, p.h, w, h));
+    // the net looks at a square: what is missing is filled with the mirrored photo
+    let turn = |i: usize, n: usize| if (i / n) % 2 == 0 { i % n } else { n - 1 - i % n };
+    let data = small.iter().flat_map(|c| (0..SIZE * SIZE).map(move |i| (c[turn(i / SIZE, h) * w + turn(i % SIZE, w)] - 0.45) / 0.25)).collect();
+    let out = net.run(vec![Tensor { shape: vec![1, 3, SIZE, SIZE], data }]);
+    let d = &out.first().filter(|t| t.data.len() == 3 * SIZE * SIZE / 4)?.data;
+    let (ow, oh, half) = (w.div_ceil(2), h.div_ceil(2), SIZE / 2);
+    let map: [Vec<f32>; 3] = std::array::from_fn(|c| (0..ow * oh).map(|i| d[(c * half + i / ow) * half + i % ow].max(0.0).powi(2)).collect());
+    map.iter().flatten().any(|v| *v > 0.004).then_some((ow, oh, map))
+}
+
+/// Takes the veil off one encoded colour. The lamp itself keeps its light and nothing falls below black. Next to the lamp,
+/// where there is more veil than picture, at least the colour the lens gave it goes.
+fn clear(c: [f32; 3], v: [f32; 3]) -> [f32; 3] {
+    let k = 1.0 - smooth(0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2], 0.80, 0.98);
+    let low = v[0].min(v[1]).min(v[2]);
+    std::array::from_fn(|i| {
+        let d = k * low + (v[i] - low) * (0.4 + 0.6 * k);
+        if d <= 1e-5 {
+            return c[i];
+        }
+        let l = s2l(c[i]).max(1e-5);
+        let q = d / l;
+        l2s(l * (1.0 - q / (1.0 + q * q * q).cbrt()))
+    })
+}
+
+fn lift_veil(s: &mut Slab, v: &[Vec<f32>; 3], c: &Cut, w: usize, h: usize, t0: usize) {
+    for (j, ((l, u), q)) in s.l.chunks_exact_mut(w).zip(s.u.chunks_exact_mut(w)).zip(s.v.chunks_exact_mut(w)).enumerate() {
+        let y = (t0 + j) as f32 + 0.5;
+        for x in 0..w {
+            let (fx, fy) = ((x as f32 + 0.5) * c.w as f32 / w as f32 - 0.5, y * c.h as f32 / h as f32 - 0.5);
+            let far = [0, 1, 2].map(|k| bilinear(&v[k], c.w, c.h, fx, fy));
+            if far[0] + far[1] + far[2] < 3e-5 {
+                continue;
+            }
+            let (a, b) = (q[x] + l[x], u[x] + l[x]);
+            let o = clear([a, l[x] - (0.2126 * q[x] + 0.0722 * u[x]) / 0.7152, b], far);
+            l[x] = 0.2126 * o[0] + 0.7152 * o[1] + 0.0722 * o[2];
+            u[x] = o[2] - l[x];
+            q[x] = o[0] - l[x];
+        }
+    }
+}
+
 /// How full a colour is: 1/3 for grey, more for anything coloured. White light on top pulls it down.
 fn fullness(l: [f32; 3]) -> (f32, f32) {
     let sum = l[0] + l[1] + l[2] + 1e-4;
@@ -1188,10 +1315,21 @@ pub fn standing(im: &Image, net: &Model) -> u8 {
 }
 const SURE: f32 = 0.90;
 
+/// Light, in stops, that brings the lit part of a subject to where photographers leave it: read off 170 photos finished by one.
+/// What is dark by nature stays dark, a dim face comes up, a bright one is held back.
+pub fn well_lit(now: f32) -> f32 {
+    let want = now + 0.12 * smooth(now, 0.10, 0.36) * (1.0 - smooth(now, 0.50, 0.70)) - 0.05 * smooth(now, 0.68, 0.88);
+    2.4 * ((want + 0.055) / (now + 0.055)).log2()
+}
+
 /// Light direction a retoucher would add: lift the subject, quiet the surroundings, hold the corners.
 fn light(p: &P, s: &Session, subject: &[f32], y: &[f32], w: usize, h: usize) -> Vec<f32> {
     let look = color::look(p);
     let mut ev = vec![0f32; w * h];
+    // seen with the exposure it is given, so that a photo taken too dark is treated like the same one taken well
+    let gain = exp2(p.exposure / 2.4);
+    let y: Vec<f32> = y.iter().map(|v| ((v + 0.055) * gain - 0.055).clamp(0.0, 1.0)).collect();
+    let y = &y[..];
     let (mut fx, mut fy) = (0.5f32, 0.5f32);
     let strength = p.subject * s.subject_trust;
     if !subject.is_empty() && s.subject_trust > 0.05 {
@@ -1217,15 +1355,23 @@ fn light(p: &P, s: &Session, subject: &[f32], y: &[f32], w: usize, h: usize) -> 
             let against = smooth(off - on, 0.02, 0.30);
             let short = 2.4 * (0.50 / (on + 0.055)).log2();
             let lift = 0.16 + against * (0.25 + 0.19 * short.clamp(0.0, 2.0).powi(2));
-            let lift = lift * (1.0 - smooth(on, 0.58, 0.80));
+            // the lit part of it, a face above a black coat, sets how far the light may go
+            let mut tones = [0f32; 64];
+            for k in 0..w * h {
+                tones[((y[k] * 63.0) as usize).min(63)] += subject[k];
+            }
+            let mut left = 0.15 * n;
+            let lit = (0..64).rev().find(|i| { left -= tones[*i]; left <= 0.0 }).unwrap_or(0) as f32 / 63.0;
+            let lift = lift.min(well_lit(lit).max(0.0));
             // beside a dark subject the quiet ground itself would read as a glow around it
-            let calm = (0.20 + 0.18 * smooth(off, 0.45, 0.8)) * (1.0 - 0.75 * against);
+            let calm = (0.30 + 0.18 * smooth(off, 0.45, 0.8)) * (1.0 - 0.60 * against);
             // light follows the outline closely, the quiet around it fades in too slowly to be seen as a glow
             let edge = w.max(h) as f32;
             let near = blur(subject, w, h, edge * 0.008);
             let far = blur(subject, w, h, edge * 0.12);
             // bright patches at the border pull the eye out of the picture: printers burn them in
             let patch = blur(y, w, h, edge * 0.02);
+            let soft = blur(y, w, h, edge * 0.008);
             let rim = 0.14 * w.min(h) as f32;
             for k in 0..w * h {
                 // nothing outside the outline gets brighter: a thin dark edge goes unseen, a bright one does not
@@ -1236,6 +1382,8 @@ fn light(p: &P, s: &Session, subject: &[f32], y: &[f32], w: usize, h: usize) -> 
                 let (i, j) = (k % w, k / w);
                 let side = 1.0 - smooth(i.min(w - 1 - i).min(j).min(h - 1 - j) as f32 / rim, 0.1, 1.0);
                 let pull = side * smooth(patch[k] - on.max(off), 0.04, 0.28);
+                // light only up to where a face is well lit: a black coat in the sum is no reason to bleach the skin above it
+                let lift = lift.min(2.0 * (0.56 / (soft[k] + 0.02)).max(1.0).log2());
                 ev[k] += strength * (lift * q - (calm + 0.30 * pull) * ground * tone);
             }
         }

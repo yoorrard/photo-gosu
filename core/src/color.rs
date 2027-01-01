@@ -88,8 +88,8 @@ const Z: Look = Look {
 };
 
 pub const LOOKS: [Look; 17] = [
-    // 0 signature: depth in the midtones, clean separation between warm and cool
-    Look { contrast: 0.15, vibrance: 0.125, shadow: [-0.0025, -0.006], light: [0.0012, 0.005], green: [-3.5, 0.94, -0.008], blue: [0.0, 1.05, -0.015], orange: [0.0, 1.025, 0.005], face: 0.16, ..Z },
+    // 0 signature: depth in the midtones, whites that are white, yellow kept out of skin, wood and leaves
+    Look { contrast: 0.24, vibrance: 0.18, shadow: [-0.0020, -0.006], light: [0.0006, 0.0], green: [3.0, 0.95, -0.004], blue: [-1.0, 1.06, -0.012], orange: [-3.0, 0.97, 0.010], face: 0.16, ..Z },
     // 1 natural
     Z,
     // 2 airy: open shadows, pale clean colour
@@ -174,9 +174,11 @@ pub fn finish(s: [f32; 3], p: &P) -> [f32; 3] {
     let r = (rot * (1.0 - 0.8 * skin) + stray).to_radians();
     (a, b) = (a * r.cos() - b * r.sin(), a * r.sin() + b * r.cos());
     let muted = 1.0 - smooth(c0, 0.06, 0.20);
-    gain *= 1.0 + k.chroma * z + k.vibrance * z * muted * (1.0 - 0.55 * skin);
+    // more colour for everything makes skin, wood and sand yellow first: they get little of it
+    let warm = band(hue, 68.0, 56.0);
+    gain *= 1.0 + k.chroma * z + k.vibrance * z * muted * (1.0 - 0.75 * warm) * (1.0 - 0.55 * skin);
     gain *= 1.0 - k.face * z * skin * smooth(c0, 0.07, 0.12);
-    let vs = p.saturation;
+    let vs = p.saturation - 0.75 * warm * p.saturation.clamp(0.0, 0.25); // 0.25 is the most the automatic setting gives
     gain *= if vs >= 0.0 { 1.0 + vs * (0.25 + 0.75 * muted) * (1.0 - 0.5 * skin) } else { 1.0 + vs };
     a *= gain;
     b *= gain;
@@ -214,10 +216,15 @@ fn hold(from: [f32; 3], to: [f32; 3], p: &P) -> [f32; 3] {
     let asked = (p.saturation - 0.25).max(0.0) * 1.5; // more than the automatic setting ever gives
     let top = rel(f) * (1.25 + asked) + 0.02 + 0.10 * (p.warmth.abs() + p.tint.abs());
     let x = rel(t) / top;
-    if x <= 0.8 {
+    // and a colour that was clear in the photo is not washed out either
+    let low = 0.90 * rel(f) * smooth(rel(f), 0.08, 0.16) * (1.0 + p.saturation.min(0.0)) * p.look_amount.min(1.0);
+    let g = if x > 0.8 {
+        (0.8 + 0.2 * ((x - 0.8) / 0.2).tanh()) / x
+    } else if rel(t) < low && rel(t) > 1e-3 {
+        (low / rel(t)).min(1.6)
+    } else {
         return to;
-    }
-    let g = (0.8 + 0.2 * ((x - 0.8) / 0.2).tanh()) / x;
+    };
     rgb([t[0], t[1] * g, t[2] * g], reach(to.map(s2l), t[0]))
 }
 

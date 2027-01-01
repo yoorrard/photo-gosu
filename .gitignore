@@ -54,6 +54,9 @@
 !/app/
 /app/*
 !/app/index.html
+!/app/privacy.html
+!/app/terms.html
+!/app/page.css
 !/app/app.css
 !/app/*.js
 !/app/manifest.webmanifest
@@ -66,7 +69,7 @@
 !/app/fonts/poster.woff2
 !/app/demo/
 /app/demo/*
-!/app/demo/[lp][1-8][abdm].webp
+!/app/demo/[lp][1-7][abdm].webp
 !/app/demo/try.jpg
 !/app/demo/sources.txt
 !/web/
