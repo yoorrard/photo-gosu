@@ -1,5 +1,6 @@
 // End-to-end check of the app the way GitHub Pages serves it: in a sub folder, without headers of its own.
 //   node tests/app.mjs      needs Playwright; BROWSER=firefox or webkit for the others, ONLY=part of a name for one check
+//   LIVE=https://address/ node tests/app.mjs      the same checks on a published address
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -13,7 +14,8 @@ import { load } from '../cli/node.mjs';
 const BROWSER = process.env.BROWSER ?? 'chromium', ROOT = fileURLToPath(new URL('..', import.meta.url)), SITE = join(ROOT, 'site'), SUB = '/photo-gosu/';
 const { [BROWSER]: kind } = createRequire(process.env.PLAYWRIGHT_FROM ?? '/')('playwright');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.webp': 'image/webp', '.jpg': 'image/jpeg', '.png': 'image/png', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8' };
-execFileSync('node', [join(ROOT, 'tools/site.mjs')], { stdio: 'inherit' });
+const LIVE = process.env.LIVE;
+if (!LIVE) execFileSync('node', [join(ROOT, 'tools/site.mjs')], { stdio: 'inherit' });
 
 const PHOTO = readFileSync(join(ROOT, 'app/demo/try.jpg')), OTHER = readFileSync(join(ROOT, 'web/demo/c-b.jpg'));
 const engine = await load();
@@ -47,13 +49,14 @@ let next = 0;
 const visit = (...a) => { const k = next++ % lanes.length; lanes[k] = lanes[k].then(() => open(...a)); };
 async function open(name, options, run) {
   if (process.env.ONLY && !name.includes(process.env.ONLY)) return;
-  const start = Date.now(), { line, server, url } = await serve();
+  const start = Date.now(), { line, server, url } = LIVE ? { line: { cut: false, asked: [] }, url: LIVE } : await serve();
   const context = await browser.newContext({ viewport: { width: 390, height: 800 }, locale: 'ko-KR', acceptDownloads: true, ...options });
   const page = await context.newPage(), problems = [];
   page.setDefaultTimeout(60000);
   page.on('console', (m) => m.type() === 'error' && !line.cut && problems.push(m.text()));
   // Safari's engine also reports as an error of the page that a file was out of reach, though the page expects that
   page.on('pageerror', (e) => !(line.cut && /Load failed|\.webp/.test(e.message)) && problems.push(e.message));
+  if (LIVE) page.on('request', (r) => /^http/.test(r.url()) && line.asked.push(`${r.method()} ${r.url()}`));
   page.on('request', (r) => /^(https?|wss?):/.test(r.url()) && !r.url().startsWith(url) && problems.push(`asked ${r.url()}`));
   try {
     await page.goto(url);
@@ -67,7 +70,7 @@ async function open(name, options, run) {
   }
   console.log(done.at(-1));
   await context.close();
-  server.close();
+  server?.close();
 }
 const ready = (p) => p.waitForFunction(() => !document.querySelector('#save').disabled && document.querySelectorAll('#strip canvas').length > 2);
 const mean = (p) => p.evaluate(() => {
@@ -156,6 +159,7 @@ visit('works with the server gone', {}, async (p, line) => {
   await p.evaluate(() => navigator.serviceWorker.ready);
   await p.waitForFunction(() => navigator.serviceWorker.controller);
   line.cut = true;
+  if (LIVE) await p.context().setOffline(true);
   await p.reload();
   await p.waitForFunction(() => document.querySelector('#table canvas.on') || document.querySelector('.still img')?.naturalWidth > 0);
   await p.click('#try');
